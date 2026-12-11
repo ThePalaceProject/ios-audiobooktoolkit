@@ -90,7 +90,7 @@ final class PlaybackStopRecorderTests: XCTestCase {
   /// a patron pause from a lost headset or a failed chapter.
   func testRecord_EachCause_WritesOnePrefixedLineNamingTheCause() {
     let cases: [(PlaybackStopCause, String)] = [
-      (.patronPause, "Playback stop: pause requested (patron, remote command or sleep timer)"),
+      (.patronPause, "Playback stop: pause requested (patron, remote command, sleep timer or the app)"),
       (
         .routeChange(reason: "oldDeviceUnavailable", previousOutputs: ["BluetoothA2DPOutput"], newOutputs: ["Speaker"]),
         "Playback stop: audio route changed, reason oldDeviceUnavailable, previous outputs [BluetoothA2DPOutput], new outputs [Speaker]"
@@ -223,7 +223,7 @@ final class PlaybackStopRecorderTests: XCTestCase {
     clock.advance(1)
     scheduler.runAll()
 
-    XCTAssertEqual(sink.lines, ["Playback stop: pause requested (patron, remote command or sleep timer)"])
+    XCTAssertEqual(sink.lines, ["Playback stop: pause requested (patron, remote command, sleep timer or the app)"])
   }
 
   /// A cause posted just after the status change (an interruption notification
@@ -237,6 +237,34 @@ final class PlaybackStopRecorderTests: XCTestCase {
     scheduler.runAll()
 
     XCTAssertEqual(sink.lines, ["Playback stop: audio interruption began, was playing: true"])
+  }
+
+  func testStatus_CauseExactlyOneSecondBeforeThePause_StillExplainsIt() {
+    recorder.timeControlStatusDidChange(to: .playing, reasonForWaitingToPlay: nil, currentStatus: { .playing })
+    recorder.record(.patronPause)
+    clock.advance(1.0)
+    recorder.timeControlStatusDidChange(to: .paused, reasonForWaitingToPlay: nil, currentStatus: { .paused })
+    scheduler.runAll()
+
+    XCTAssertEqual(sink.lines.count, 1)
+  }
+
+  func testStatus_PlayingToPaused_WaitsOneSecondBeforeConfirming() {
+    recorder.timeControlStatusDidChange(to: .playing, reasonForWaitingToPlay: nil, currentStatus: { .playing })
+    recorder.timeControlStatusDidChange(to: .paused, reasonForWaitingToPlay: nil, currentStatus: { .paused })
+
+    XCTAssertEqual(scheduler.pending.map(\.0), [1.0])
+  }
+
+  /// Two stops nothing explains, confirmed within one second, write once.
+  func testStatus_TwoUnexplainedStopsWithinOneSecond_WriteOneLine() {
+    recorder.timeControlStatusDidChange(to: .playing, reasonForWaitingToPlay: nil, currentStatus: { .paused })
+    recorder.timeControlStatusDidChange(to: .paused, reasonForWaitingToPlay: nil, currentStatus: { .paused })
+    recorder.timeControlStatusDidChange(to: .playing, reasonForWaitingToPlay: nil, currentStatus: { .paused })
+    recorder.timeControlStatusDidChange(to: .paused, reasonForWaitingToPlay: nil, currentStatus: { .paused })
+    scheduler.runAll()
+
+    XCTAssertEqual(sink.lines.count, 1)
   }
 
   func testStatus_CauseMoreThanOneSecondBeforeThePause_DoesNotExplainIt() {
@@ -500,6 +528,19 @@ final class PlaybackStopPlayerCallSiteTests: XCTestCase {
     XCTAssertEqual(sink.lines(containing: "Playback stop: player item failed, NSURLErrorDomain code -1001").count, 1)
   }
 
+  /// A chapter that never becomes ready is failed by the ready timeout; the
+  /// error is absent there, so the line says so.
+  func testItemReadyTimeout_WritesTheItemFailedLine() async throws {
+    let player = makeOpenAccessPlayer()
+    let item = AVPlayerItem(url: SilentAudioFixture.url)
+    let done = expectation(description: "wait ended")
+
+    player.waitForItemReady(item, timeout: 0) { _ in done.fulfill() }
+    await fulfillment(of: [done], timeout: 5)
+
+    XCTAssertEqual(sink.lines(containing: "Playback stop: player item failed, none code 0").count, 1)
+  }
+
   // MARK: End of book
 
   func testEndOfLastTrack_OpenAccess_WritesTheItemEndedLine() throws {
@@ -611,7 +652,7 @@ final class PlaybackStopPlayerCallSiteTests: XCTestCase {
     scheduler.runAll()
 
     let lines = sink.lines
-    XCTAssertGreaterThanOrEqual(lines.count, 7, "every cause above must have written: \(lines)")
+    XCTAssertEqual(lines.count, 8, "every cause above must have written once: \(lines)")
     var forbidden = [Self.bookIdentifier, "://", "Patron's Headphones"]
     for track in toc.allTracks {
       forbidden.append(track.key)

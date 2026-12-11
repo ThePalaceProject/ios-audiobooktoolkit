@@ -15,7 +15,8 @@ import Foundation
 // MARK: - PlaybackStopCause
 
 enum PlaybackStopCause: Equatable, Sendable {
-  /// `pause()` on the player: the patron, a remote command or the sleep timer.
+  /// `pause()` on the player: the patron, a remote command, the sleep timer, or
+  /// the app itself (before an unload on sign-out or return, or on DRM expiry).
   case patronPause
   case routeChange(reason: String, previousOutputs: [String], newOutputs: [String])
   case interruptionBegan(wasPlaying: Bool)
@@ -46,7 +47,7 @@ enum PlaybackStopCause: Equatable, Sendable {
   var description: String {
     switch self {
     case .patronPause:
-      "pause requested (patron, remote command or sleep timer)"
+      "pause requested (patron, remote command, sleep timer or the app)"
     case let .routeChange(reason, previousOutputs, newOutputs):
       "audio route changed, reason \(reason), previous outputs [\(previousOutputs.joined(separator: ", "))], "
         + "new outputs [\(newOutputs.joined(separator: ", "))]"
