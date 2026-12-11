@@ -61,6 +61,12 @@ final class OpenAccessPlayerTokenRefreshTests: XCTestCase {
   final class RefreshRecordingPlayer: OpenAccessPlayer {
     var flagDuringRebuild: [Bool] = []
     var onRebuild: (() -> Void)?
+    var pauseCalls = 0
+
+    override func pause() {
+      pauseCalls += 1
+      super.pause()
+    }
 
     override func configurePlayer() {}
     override func addPlayerObservers() {}
@@ -188,6 +194,7 @@ final class OpenAccessPlayerTokenRefreshTests: XCTestCase {
     await refreshAndAwaitRebuild(player)
 
     XCTAssertEqual(lines.all.filter { $0.contains("pause requested") }, [])
+    XCTAssertEqual(player.pauseCalls, 1, "the refresh still pauses playback")
   }
 }
 

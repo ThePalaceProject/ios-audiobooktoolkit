@@ -321,8 +321,13 @@ final class PlaybackStopPlayerCallSiteTests: XCTestCase {
   /// counted instead of run so a resume does not start a real load.
   private final class TestOpenAccessPlayer: OpenAccessPlayer {
     var playCalls = 0
+    var pauseCalls = 0
     override func configurePlayer() {}
     override func play() { playCalls += 1 }
+    override func pause() {
+      pauseCalls += 1
+      super.pause()
+    }
   }
 
   private final class TestLCPStreamingPlayer: LCPStreamingPlayer {
@@ -493,7 +498,6 @@ final class PlaybackStopPlayerCallSiteTests: XCTestCase {
   /// claim the patron asked for it.
   func testRouteChange_OldBluetoothDeviceGone_WritesTheRouteLineAndNoPatronPauseLine() {
     let player = makeOpenAccessPlayer()
-    _ = player
 
     postOldDeviceUnavailable(previous: .bluetoothA2DP)
 
@@ -501,6 +505,7 @@ final class PlaybackStopPlayerCallSiteTests: XCTestCase {
     XCTAssertEqual(routeLines.count, 1)
     XCTAssertEqual(routeLines.first?.contains("previous outputs [BluetoothA2DPOutput]"), true, routeLines.first ?? "")
     XCTAssertEqual(sink.lines(containing: "pause requested").count, 0)
+    XCTAssertEqual(player.pauseCalls, 1, "the lost headset still pauses the book")
   }
 
   func testRouteChange_ThenPatronPause_WritesBothLines() {
