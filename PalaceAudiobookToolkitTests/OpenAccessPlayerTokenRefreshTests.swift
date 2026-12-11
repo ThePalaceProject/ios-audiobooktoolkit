@@ -61,6 +61,12 @@ final class OpenAccessPlayerTokenRefreshTests: XCTestCase {
   final class RefreshRecordingPlayer: OpenAccessPlayer {
     var flagDuringRebuild: [Bool] = []
     var onRebuild: (() -> Void)?
+    var pauseCalls = 0
+
+    override func pause() {
+      pauseCalls += 1
+      super.pause()
+    }
 
     override func configurePlayer() {}
     override func addPlayerObservers() {}
@@ -174,4 +180,27 @@ final class OpenAccessPlayerTokenRefreshTests: XCTestCase {
     XCTAssertEqual(RefreshStubProtocol.requestCount, 1)
     XCTAssertFalse(player.isRefreshingToken)
   }
+
+  // MARK: - Stop reason
+
+  /// The refresh pauses the player itself; the device log must not record
+  /// that as a pause the patron asked for.
+  func testRefresh_PausesWithoutWritingAPatronPauseLine() async throws {
+    RefreshStubProtocol.configure(statusCode: 200, body: Data(#"{"access_token":"new-token"}"#.utf8))
+    let player = try makePlayer()
+    let lines = LockedLines()
+    player.stopRecorder = PlaybackStopRecorder(sink: { lines.append($0) })
+
+    await refreshAndAwaitRebuild(player)
+
+    XCTAssertEqual(lines.all.filter { $0.contains("pause requested") }, [])
+    XCTAssertEqual(player.pauseCalls, 1, "the refresh still pauses playback")
+  }
+}
+
+private final class LockedLines: @unchecked Sendable {
+  private let lock = NSLock()
+  private var storage: [String] = []
+  var all: [String] { lock.withLock { storage } }
+  func append(_ line: String) { lock.withLock { storage.append(line) } }
 }

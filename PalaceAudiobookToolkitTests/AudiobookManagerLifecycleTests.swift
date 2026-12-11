@@ -149,7 +149,7 @@ final class AudiobookManagerLifecycleTests: XCTestCase {
     let settled = XCTestExpectation(description: "Tick delivered")
     player._emitPosition(position)
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { settled.fulfill() }
-    wait(for: [settled], timeout: 2.0)
+    wait(for: [settled], timeout: 10.0)
 
     let info = try XCTUnwrap(
       writer.infoWrites.last ?? nil,
@@ -235,10 +235,12 @@ final class AudiobookManagerNowPlayingWriterTests: XCTestCase {
     return TrackPosition(track: track, timestamp: timestamp, tracks: manager.tableOfContents.tracks)
   }
 
+  /// Ends as soon as the main queue runs the block. The timeout is only a
+  /// bound: a loaded CI runner has held the main queue for more than 2 s here.
   private func settleMainQueue() {
     let settled = expectation(description: "main queue settled")
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { settled.fulfill() }
-    wait(for: [settled], timeout: 2.0)
+    wait(for: [settled], timeout: 10.0)
   }
 
   func testInjectedWriter_positionTick_receivesTheWrite_andSystemCenterIsUntouched() throws {
