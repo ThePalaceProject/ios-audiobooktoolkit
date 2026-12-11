@@ -208,6 +208,12 @@ class OpenAccessPlayer: NSObject, Player {
   private var fulfillURL: URL?
   private(set) var isRefreshingToken = false
   private var wasPlayingBeforeInterruption = false
+  /// Writes one device-log line per reason playback stops. Tests replace it with
+  /// one that writes to a spy.
+  var stopRecorder = PlaybackStopRecorder()
+  /// Set while the player pauses itself through `pause()`, so the stop is
+  /// recorded under its own cause and not as a patron pause.
+  private var isPausingForOwnReason = false
   /// KVO on `avQueuePlayer.currentItem` so we can re-arm `currentItemStatusObservation`
   /// every time the player advances to a new item. Without this, a chapter
   /// that loads cleanly followed by one that 403s silently keeps the UI
@@ -402,6 +408,9 @@ class OpenAccessPlayer: NSObject, Player {
   }
 
   func pause() {
+    if !isPausingForOwnReason {
+      stopRecorder.record(.patronPause)
+    }
     debouncePlayPauseAction {
       self.clearPositionCache()
       self.avQueuePlayer.pause()
@@ -427,6 +436,7 @@ class OpenAccessPlayer: NSObject, Player {
   }
 
   func unload() {
+    stopRecorder.record(.unload)
     drainPendingSkips()
     // `resetPlayerQueue`, not `removeAllItems`: end observers are registered
     // per item, and `removePlayerObservers` below covers only the session
@@ -1056,6 +1066,7 @@ class OpenAccessPlayer: NSObject, Player {
   /// `playbackStatePublisher` so the manager can stop the now-playing timer
   /// and the app can present a retry UI instead of silently ticking.
   private func handleItemLoadFailure(_ item: AVPlayerItem) {
+    recordItemFailure(item.error as NSError?)
     if isItemAuthFailure(item), fulfillURL != nil {
       refreshBearerTokenAndRebuildQueue()
       return
@@ -1375,6 +1386,7 @@ class OpenAccessPlayer: NSObject, Player {
     else {
       return
     }
+    recordItemFailure(error)
 
     let isAuthError = error.domain == NSURLErrorDomain && error.code == NSURLErrorUserAuthenticationRequired
     let isAccessDenied = error.domain == NSURLErrorDomain && error.code == NSURLErrorUserCancelledAuthentication
@@ -1391,7 +1403,7 @@ class OpenAccessPlayer: NSObject, Player {
 
     isRefreshingToken = true
     let savedPosition = currentTrackPosition ?? lastKnownPosition
-    pause()
+    pauseForOwnReason()
 
     var request = URLRequest(url: fulfillURL)
     request.cachePolicy = .reloadIgnoringLocalCacheData
@@ -1441,6 +1453,7 @@ class OpenAccessPlayer: NSObject, Player {
     if position.timestamp >= (position.track.duration - epsilon) &&
       tableOfContents.tracks.nextTrack(position.track) == nil
     {
+      recordPlaybackEnd(at: position.track)
       handlePlaybackEnd(currentTrack: position.track, completion: completion)
       return
     }
@@ -1535,6 +1548,7 @@ extension OpenAccessPlayer {
     case .began:
       wasPlayingBeforeInterruption = isPlaying
       ATLog(.warn, "System audio interruption began (wasPlaying: \(wasPlayingBeforeInterruption)).")
+      stopRecorder.record(.interruptionBegan(wasPlaying: wasPlayingBeforeInterruption))
     case .ended:
       ATLog(.warn, "System audio interruption ended.")
 
@@ -1557,7 +1571,10 @@ extension OpenAccessPlayer {
       // don't set .shouldResume even though resumption is safe.
       if options.contains(.shouldResume) || wasPlayingBeforeInterruption {
         ATLog(.info, "Resuming playback after interruption (shouldResume: \(options.contains(.shouldResume)), wasPlaying: \(wasPlayingBeforeInterruption))")
+        stopRecorder.recordInterruptionResumed()
         play()
+      } else {
+        stopRecorder.record(.interruptionEndedWithoutResume(options: options.rawValue))
       }
       wasPlayingBeforeInterruption = false
     default: ()
@@ -1583,11 +1600,19 @@ extension OpenAccessPlayer {
         }
       }
     case .oldDeviceUnavailable:
-      if let previousRoute = userInfo[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription {
+      let previousRoute = userInfo[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription
+      // Recorded for every lost output, not only the two this handler pauses
+      // for: AVFoundation pauses the player itself when a route goes away.
+      stopRecorder.record(.routeChange(
+        reason: reason,
+        previousOutputs: previousRoute?.outputs ?? [],
+        newOutputs: AVAudioSession.sharedInstance().currentRoute.outputs
+      ))
+      if let previousRoute {
         for output in previousRoute.outputs {
           switch output.portType {
           case AVAudioSession.Port.headphones, AVAudioSession.Port.bluetoothA2DP:
-            pause()
+            pauseForOwnReason()
           default: ()
           }
         }
@@ -1693,10 +1718,32 @@ extension OpenAccessPlayer {
       if let nextChapter = nextChapter {
         playCallback(at: nextChapter.position, completion: nil)
       } else {
+        recordPlaybackEnd(at: endedTrack)
         handlePlaybackEnd(currentTrack: endedTrack, completion: nil)
       }
     } else {
+      recordPlaybackEnd(at: endedTrack)
       handlePlaybackEnd(currentTrack: endedTrack, completion: nil)
     }
+  }
+
+  // MARK: - Stop reasons
+
+  func recordPlaybackEnd(at endedTrack: any Track) {
+    stopRecorder.record(.itemEnded(
+      trackIndex: endedTrack.index,
+      isLastTrack: tableOfContents.tracks.nextTrack(endedTrack) == nil
+    ))
+  }
+
+  /// The error's domain and code only: its description can carry a URL.
+  private func recordItemFailure(_ error: NSError?) {
+    stopRecorder.record(.itemFailed(errorDomain: error?.domain ?? "none", code: error?.code ?? 0))
+  }
+
+  private func pauseForOwnReason() {
+    isPausingForOwnReason = true
+    defer { isPausingForOwnReason = false }
+    pause()
   }
 }

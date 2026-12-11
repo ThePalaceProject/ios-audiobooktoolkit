@@ -1321,7 +1321,12 @@ class LCPStreamingPlayer: OpenAccessPlayer, StreamingCapablePlayer {
     if keyPath == "timeControlStatus", let player = object as? AVQueuePlayer {
       DispatchQueue.main.async { [weak self] in
         guard let self = self else { return }
-        
+        stopRecorder.timeControlStatusDidChange(
+          to: player.timeControlStatus,
+          reasonForWaitingToPlay: player.reasonForWaitingToPlay,
+          currentStatus: { player.timeControlStatus }
+        )
+
         switch player.timeControlStatus {
         case .playing:
           self.isLoaded = true
@@ -1436,6 +1441,7 @@ class LCPStreamingPlayer: OpenAccessPlayer, StreamingCapablePlayer {
       }
     } else {
       // No next track - end of book
+      recordPlaybackEnd(at: endedTrack)
       handlePlaybackEnd(currentTrack: endedTrack, completion: nil)
       return
     }
