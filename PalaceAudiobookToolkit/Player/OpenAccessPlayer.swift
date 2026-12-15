@@ -1530,7 +1530,13 @@ extension OpenAccessPlayer {
     }
   }
 
+  /// The audio session can post on a secondary thread. The handlers change
+  /// player state, so they run on the main thread.
   @objc private func handleAudioSessionInterruption(_ notification: Notification) {
+    guard Thread.isMainThread else {
+      DispatchQueue.main.async { [weak self] in self?.handleAudioSessionInterruption(notification) }
+      return
+    }
     guard let userInfo = notification.userInfo,
           let typeValue = userInfo[AVAudioSessionInterruptionTypeKey] as? UInt,
           let type = AVAudioSession.InterruptionType(rawValue: typeValue)
@@ -1576,6 +1582,10 @@ extension OpenAccessPlayer {
   }
 
   @objc private func handleAudioSessionRouteChange(_ notification: Notification) {
+    guard Thread.isMainThread else {
+      DispatchQueue.main.async { [weak self] in self?.handleAudioSessionRouteChange(notification) }
+      return
+    }
     guard let userInfo = notification.userInfo,
           let reasonValue = userInfo[AVAudioSessionRouteChangeReasonKey] as? UInt,
           let reason = AVAudioSession.RouteChangeReason(rawValue: reasonValue)

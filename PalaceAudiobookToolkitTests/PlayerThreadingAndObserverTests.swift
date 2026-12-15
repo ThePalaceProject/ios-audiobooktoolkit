@@ -155,6 +155,37 @@ final class PlayerThreadingAndObserverTests: XCTestCase {
     XCTAssertEqual(interruptionLines(sink), 1)
   }
 
+  /// The session can post from a secondary thread; the handler still runs on
+  /// the main thread, where the player state lives.
+  func testInterruption_PostedFromABackgroundThread_IsHandledOnTheMainThread() {
+    let player = OpenAccessPlayer(tableOfContents: toc)
+    players.append(player)
+    let handled = expectation(description: "the interruption is handled")
+    let handledOnMain = LockedFlag()
+    let clock = SteppingClock()
+    player.stopRecorder = PlaybackStopRecorder(
+      sink: { line in
+        if line.contains("audio interruption began") {
+          handledOnMain.set(Thread.isMainThread)
+          handled.fulfill()
+        }
+      },
+      now: { clock.now() },
+      schedule: { _, _ in }
+    )
+
+    DispatchQueue.global(qos: .userInitiated).async {
+      NotificationCenter.default.post(
+        name: AVAudioSession.interruptionNotification,
+        object: AVAudioSession.sharedInstance(),
+        userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue]
+      )
+    }
+
+    wait(for: [handled], timeout: 5)
+    XCTAssertEqual(handledOnMain.value, true)
+  }
+
   // MARK: - Threading of the debounced play and pause work
 
   func testPlay_DebouncedWork_RunsOnTheMainThread() {
