@@ -279,7 +279,7 @@ final class PlayerThreadingAndObserverTests: XCTestCase {
       )
       posted.signal()
     }
-    posted.wait()
+    XCTAssertEqual(posted.wait(timeout: .now() + 5), .success)
     RunLoop.main.run(until: Date().addingTimeInterval(0.2))
 
     XCTAssertEqual(sink.lines.filter { $0.contains("audio interruption began, was playing: true") }.count, 1)
