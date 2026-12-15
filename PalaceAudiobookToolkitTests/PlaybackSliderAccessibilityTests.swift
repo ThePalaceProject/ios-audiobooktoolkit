@@ -51,10 +51,16 @@ final class PlaybackSliderAccessibilityTests: XCTestCase {
     var commits: [Double] = []
   }
 
-  private func host(value: Double, spy: SeekSpy) -> UIView {
+  private final class PositionBox {
+    var value: Double
+    init(_ value: Double) { self.value = value }
+  }
+
+  private func host(value: Double, spy: SeekSpy, bound box: PositionBox? = nil) -> UIView {
     // Built as AudiobookPlayerView builds it, so the spoken value is the one
     // the app ships.
-    let slider = PlaybackSliderView(value: .constant(value)) { spy.commits.append($0) }
+    let binding = box.map { box in Binding(get: { box.value }, set: { box.value = $0 }) } ?? .constant(value)
+    let slider = PlaybackSliderView(value: binding) { spy.commits.append($0) }
     let controller = UIHostingController(rootView: slider.frame(width: 300))
     let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 200))
     window.rootViewController = controller
@@ -135,6 +141,35 @@ final class PlaybackSliderAccessibilityTests: XCTestCase {
 
     XCTAssertEqual(spy.commits.count, 1)
     XCTAssertEqual(try XCTUnwrap(spy.commits.first), 0.35, accuracy: 0.0001)
+  }
+
+  /// The bar shows the new position as soon as VoiceOver steps, before the
+  /// player reports it.
+  func testSeekBar_VoiceOverIncrement_ShowsTheNewPositionAtOnce() throws {
+    let view = host(value: 0.4, spy: SeekSpy())
+    try XCTUnwrap(adjustableElements(in: view).first).accessibilityIncrement()
+    // Read inside the 0.1 s the stepped position is held, before it settles.
+    RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+    let shown = elements(in: view).first { $0.accessibilityTraits.contains(.adjustable) }
+
+    XCTAssertEqual(shown?.accessibilityValue, "45%")
+  }
+
+  /// Once the step settles, the bar shows the player's position again.
+  func testSeekBar_AfterTheStepSettles_ShowsTheLivePositionAgain() throws {
+    let view = host(value: 0.4, spy: SeekSpy())
+    try XCTUnwrap(adjustableElements(in: view).first).accessibilityIncrement()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+
+    XCTAssertEqual(adjustableElements(in: view).first?.accessibilityValue, "40%")
+  }
+
+  func testSeekBar_VoiceOverIncrement_UpdatesTheBoundPosition() throws {
+    let box = PositionBox(0.4)
+    try XCTUnwrap(adjustableElements(in: host(value: 0.4, spy: SeekSpy(), bound: box)).first)
+      .accessibilityIncrement()
+
+    XCTAssertEqual(box.value, 0.45, accuracy: 0.0001)
   }
 
   func testSteppedValue_StaysWithinTheTrack() {

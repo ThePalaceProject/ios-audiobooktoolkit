@@ -770,7 +770,6 @@ struct PlaybackSliderView: View {
   @Binding var value: Double
   @State private var tempValue: Double?
   @State private var isDragging: Bool = false
-  @State private var isCommitting: Bool = false
   /// What VoiceOver reads for a position.
   var spokenValue: (Double) -> String = { "\(Int((min(max($0, 0), 1) * 100).rounded()))%" }
   /// How far one VoiceOver swipe up or down moves the position.
@@ -850,7 +849,6 @@ struct PlaybackSliderView: View {
   }
 
   private func commit(_ newValue: Double) {
-    isCommitting = true
     tempValue = newValue
     value = newValue
     // Salvaged from the removed AudiobookSlider: subtle completion haptic on seek commit.
@@ -858,7 +856,6 @@ struct PlaybackSliderView: View {
     onChange(newValue)
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
       tempValue = nil
-      isCommitting = false
     }
   }
 
