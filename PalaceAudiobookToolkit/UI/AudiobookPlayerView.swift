@@ -774,6 +774,9 @@ struct PlaybackSliderView: View {
   var spokenValue: (Double) -> String = { "\(Int((min(max($0, 0), 1) * 100).rounded()))%" }
   /// How far one VoiceOver swipe up or down moves the position.
   var accessibilityStep: Double = 0.05
+  /// How long a committed position is shown before the bar follows the bound
+  /// value again, so the thumb does not jump back while the player seeks.
+  var commitHold: TimeInterval = 0.1
   var onChange: (_ value: Double) -> Void
 
   /// The position one VoiceOver step moves to, kept within the track.
@@ -854,7 +857,7 @@ struct PlaybackSliderView: View {
     // Salvaged from the removed AudiobookSlider: subtle completion haptic on seek commit.
     UIImpactFeedbackGenerator(style: .light).impactOccurred()
     onChange(newValue)
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+    DispatchQueue.main.asyncAfter(deadline: .now() + commitHold) {
       tempValue = nil
     }
   }

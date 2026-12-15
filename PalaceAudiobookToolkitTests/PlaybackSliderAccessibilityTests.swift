@@ -56,11 +56,22 @@ final class PlaybackSliderAccessibilityTests: XCTestCase {
     init(_ value: Double) { self.value = value }
   }
 
-  private func host(value: Double, spy: SeekSpy, bound box: PositionBox? = nil) -> UIView {
+  /// Lets SwiftUI re-render until the bar reads `value`, or 5 s pass.
+  private func waitForValue(_ value: String, in view: UIView) {
+    let deadline = Date().addingTimeInterval(5)
+    while adjustableElements(in: view).first?.accessibilityValue != value, Date() < deadline {
+      RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+    }
+  }
+
+  private func host(
+    value: Double, spy: SeekSpy, bound box: PositionBox? = nil, commitHold: TimeInterval = 0.1
+  ) -> UIView {
     // Built as AudiobookPlayerView builds it, so the spoken value is the one
     // the app ships.
     let binding = box.map { box in Binding(get: { box.value }, set: { box.value = $0 }) } ?? .constant(value)
-    let slider = PlaybackSliderView(value: binding) { spy.commits.append($0) }
+    var slider = PlaybackSliderView(value: binding) { spy.commits.append($0) }
+    slider.commitHold = commitHold
     let controller = UIHostingController(rootView: slider.frame(width: 300))
     let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 200))
     window.rootViewController = controller
@@ -146,20 +157,19 @@ final class PlaybackSliderAccessibilityTests: XCTestCase {
   /// The bar shows the new position as soon as VoiceOver steps, before the
   /// player reports it.
   func testSeekBar_VoiceOverIncrement_ShowsTheNewPositionAtOnce() throws {
-    let view = host(value: 0.4, spy: SeekSpy())
+    // A long hold, so the read cannot race the return to the live position.
+    let view = host(value: 0.4, spy: SeekSpy(), commitHold: 600)
     try XCTUnwrap(adjustableElements(in: view).first).accessibilityIncrement()
-    // Read inside the 0.1 s the stepped position is held, before it settles.
-    RunLoop.main.run(until: Date().addingTimeInterval(0.03))
-    let shown = elements(in: view).first { $0.accessibilityTraits.contains(.adjustable) }
+    waitForValue("45%", in: view)
 
-    XCTAssertEqual(shown?.accessibilityValue, "45%")
+    XCTAssertEqual(adjustableElements(in: view).first?.accessibilityValue, "45%")
   }
 
   /// Once the step settles, the bar shows the player's position again.
   func testSeekBar_AfterTheStepSettles_ShowsTheLivePositionAgain() throws {
-    let view = host(value: 0.4, spy: SeekSpy())
+    let view = host(value: 0.4, spy: SeekSpy(), commitHold: 0)
     try XCTUnwrap(adjustableElements(in: view).first).accessibilityIncrement()
-    RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+    waitForValue("40%", in: view)
 
     XCTAssertEqual(adjustableElements(in: view).first?.accessibilityValue, "40%")
   }
