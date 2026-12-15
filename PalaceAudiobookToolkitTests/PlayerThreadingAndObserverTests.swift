@@ -22,6 +22,25 @@ final class PlayerThreadingAndObserverTests: XCTestCase {
     override func configurePlayer() {}
   }
 
+  private final class FakePort: AVAudioSessionPortDescription, @unchecked Sendable {
+    private let type: AVAudioSession.Port
+    init(_ type: AVAudioSession.Port) {
+      self.type = type
+      super.init()
+    }
+    override var portType: AVAudioSession.Port { type }
+    override var portName: String { "Headphones" }
+  }
+
+  private final class FakeRoute: AVAudioSessionRouteDescription, @unchecked Sendable {
+    private let ports: [AVAudioSessionPortDescription]
+    init(_ ports: [AVAudioSessionPortDescription]) {
+      self.ports = ports
+      super.init()
+    }
+    override var outputs: [AVAudioSessionPortDescription] { ports }
+  }
+
   private final class LockedFlag: @unchecked Sendable {
     private let lock = NSLock()
     private var stored: Bool?
@@ -184,6 +203,103 @@ final class PlayerThreadingAndObserverTests: XCTestCase {
 
     wait(for: [handled], timeout: 5)
     XCTAssertEqual(handledOnMain.value, true)
+  }
+
+  func testLCPStreamingPlayer_AddPlayerObserversCalledAgain_KeepsOneStatusObservance() {
+    let player = LCPStreamingPlayer(tableOfContents: toc, drmDecryptor: nil)
+    players.append(player)
+
+    player.addPlayerObservers()
+
+    XCTAssertEqual(timeControlStatusObservances(on: player.avQueuePlayer, by: player), 1)
+  }
+
+  /// A route change posted off the main thread is handled on the main thread.
+  func testRouteChange_PostedFromABackgroundThread_IsHandledOnTheMainThread() {
+    let player = OpenAccessPlayer(tableOfContents: toc)
+    players.append(player)
+    let handled = expectation(description: "the route change is handled")
+    let handledOnMain = LockedFlag()
+    let clock = SteppingClock()
+    player.stopRecorder = PlaybackStopRecorder(
+      sink: { line in
+        if line.contains("route") {
+          handledOnMain.set(Thread.isMainThread)
+          handled.fulfill()
+        }
+      },
+      now: { clock.now() },
+      schedule: { _, _ in }
+    )
+    let previousRoute = FakeRoute([FakePort(.headphones)])
+
+    DispatchQueue.global(qos: .userInitiated).async {
+      NotificationCenter.default.post(
+        name: AVAudioSession.routeChangeNotification,
+        object: AVAudioSession.sharedInstance(),
+        userInfo: [
+          AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue,
+          AVAudioSessionRouteChangePreviousRouteKey: previousRoute,
+        ]
+      )
+    }
+
+    wait(for: [handled], timeout: 5)
+    XCTAssertEqual(handledOnMain.value, true)
+  }
+
+  /// AVFoundation can stop the player between posting an interruption and the
+  /// main thread handling it; the handler keeps the state at the post, so a
+  /// patron who was listening is still resumed.
+  func testInterruptionBegan_PlayerStoppedBeforeMainHandlesIt_RecordsWasPlaying() {
+    let player = OpenAccessPlayer(tableOfContents: toc)
+    players.append(player)
+    let started = expectation(description: "play sends .started")
+    player.playbackStatePublisher
+      .sink { if case .started = $0 { started.fulfill() } }
+      .store(in: &cancellables)
+    player.play()
+    wait(for: [started], timeout: 5)
+    XCTAssertNotEqual(player.avQueuePlayer.rate, 0, "precondition: the queue player is playing")
+    let sink = LineSink()
+    player.stopRecorder = countingRecorder(sink)
+    let queuePlayer = player.avQueuePlayer
+
+    // The main thread blocks while the session posts from another thread
+    // (a sync dispatch would run on this thread). The system's own stop is
+    // queued on main ahead of the handler, so it lands first, as it can on a
+    // device.
+    let posted = DispatchSemaphore(value: 0)
+    DispatchQueue.global(qos: .userInitiated).async {
+      DispatchQueue.main.async { queuePlayer.pause() }
+      NotificationCenter.default.post(
+        name: AVAudioSession.interruptionNotification,
+        object: AVAudioSession.sharedInstance(),
+        userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue]
+      )
+      posted.signal()
+    }
+    posted.wait()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+
+    XCTAssertEqual(sink.lines.filter { $0.contains("audio interruption began, was playing: true") }.count, 1)
+  }
+
+  /// A play still inside its debounce window does not run after unload.
+  func testPlayThenUnload_WithinTheDebounceWindow_DoesNotStartPlayback() {
+    let player = QueuelessPlayer(tableOfContents: toc)
+    var startedCount = 0
+    player.playbackStatePublisher
+      .sink { if case .started = $0 { startedCount += 1 } }
+      .store(in: &cancellables)
+    let windowPassed = expectation(description: "the debounce window has passed")
+
+    player.play()
+    player.unload()
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { windowPassed.fulfill() }
+
+    wait(for: [windowPassed], timeout: 5)
+    XCTAssertEqual(startedCount, 0)
   }
 
   // MARK: - Threading of the debounced play and pause work

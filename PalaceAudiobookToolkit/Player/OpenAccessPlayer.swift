@@ -377,7 +377,8 @@ class OpenAccessPlayer: NSObject, Player {
   }
 
   func play() {
-    debouncePlayPauseAction {
+    debouncePlayPauseAction { [weak self] in
+      guard let self else { return }
       if !self.isLoaded || self.currentTrackPosition == nil {
         if self.avQueuePlayer.items().isEmpty {
           self.buildPlayerQueue()
@@ -411,7 +412,8 @@ class OpenAccessPlayer: NSObject, Player {
     if !isPausingForOwnReason {
       stopRecorder.record(.patronPause)
     }
-    debouncePlayPauseAction {
+    debouncePlayPauseAction { [weak self] in
+      guard let self else { return }
       self.clearPositionCache()
       self.avQueuePlayer.pause()
       if let trackPosition = self.currentTrackPosition {
@@ -425,16 +427,17 @@ class OpenAccessPlayer: NSObject, Player {
   /// background queue let two threads write the same properties at once.
   private func debouncePlayPauseAction(action: @escaping () -> Void) {
     debounceWorkItem?.cancel()
-    let workItem = DispatchWorkItem { [weak self] in
-      guard self != nil else { return }
-      action()
-    }
+    let workItem = DispatchWorkItem(block: action)
     debounceWorkItem = workItem
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: workItem)
   }
 
   func unload() {
     stopRecorder.record(.unload)
+    // A play or pause still inside its debounce window must not run on the
+    // unloaded player.
+    debounceWorkItem?.cancel()
+    debounceWorkItem = nil
     drainPendingSkips()
     // `resetPlayerQueue`, not `removeAllItems`: end observers are registered
     // per item, and `removePlayerObservers` below covers only the session
@@ -1533,10 +1536,20 @@ extension OpenAccessPlayer {
   /// The audio session can post on a secondary thread. The handlers change
   /// player state, so they run on the main thread.
   @objc private func handleAudioSessionInterruption(_ notification: Notification) {
+    // Read whether audio was playing when the interruption was posted: by the
+    // time the main thread runs, AVFoundation may already have set the rate to
+    // 0, and the resume decision would see a pause the patron never made.
+    let playingWhenPosted = isPlaying
     guard Thread.isMainThread else {
-      DispatchQueue.main.async { [weak self] in self?.handleAudioSessionInterruption(notification) }
+      DispatchQueue.main.async { [weak self] in
+        self?.handleAudioSessionInterruption(notification, playingWhenPosted: playingWhenPosted)
+      }
       return
     }
+    handleAudioSessionInterruption(notification, playingWhenPosted: playingWhenPosted)
+  }
+
+  private func handleAudioSessionInterruption(_ notification: Notification, playingWhenPosted: Bool) {
     guard let userInfo = notification.userInfo,
           let typeValue = userInfo[AVAudioSessionInterruptionTypeKey] as? UInt,
           let type = AVAudioSession.InterruptionType(rawValue: typeValue)
@@ -1546,7 +1559,7 @@ extension OpenAccessPlayer {
 
     switch type {
     case .began:
-      wasPlayingBeforeInterruption = isPlaying
+      wasPlayingBeforeInterruption = playingWhenPosted
       ATLog(.warn, "System audio interruption began (wasPlaying: \(wasPlayingBeforeInterruption)).")
       stopRecorder.record(.interruptionBegan(wasPlaying: wasPlayingBeforeInterruption))
     case .ended:
