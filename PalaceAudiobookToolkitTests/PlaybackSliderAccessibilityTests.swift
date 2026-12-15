@@ -65,13 +65,14 @@ final class PlaybackSliderAccessibilityTests: XCTestCase {
   }
 
   private func host(
-    value: Double, spy: SeekSpy, bound box: PositionBox? = nil, commitHold: TimeInterval = 0.1
+    value: Double, spy: SeekSpy, bound box: PositionBox? = nil,
+    scheduleReset: ((@escaping () -> Void) -> Void)? = nil
   ) -> UIView {
     // Built as AudiobookPlayerView builds it, so the spoken value is the one
     // the app ships.
     let binding = box.map { box in Binding(get: { box.value }, set: { box.value = $0 }) } ?? .constant(value)
     var slider = PlaybackSliderView(value: binding) { spy.commits.append($0) }
-    slider.commitHold = commitHold
+    if let scheduleReset { slider.scheduleReset = scheduleReset }
     let controller = UIHostingController(rootView: slider.frame(width: 300))
     let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 200))
     window.rootViewController = controller
@@ -157,8 +158,8 @@ final class PlaybackSliderAccessibilityTests: XCTestCase {
   /// The bar shows the new position as soon as VoiceOver steps, before the
   /// player reports it.
   func testSeekBar_VoiceOverIncrement_ShowsTheNewPositionAtOnce() throws {
-    // A long hold, so the read cannot race the return to the live position.
-    let view = host(value: 0.4, spy: SeekSpy(), commitHold: 600)
+    // The reset never runs, so the read cannot race it.
+    let view = host(value: 0.4, spy: SeekSpy(), scheduleReset: { _ in })
     try XCTUnwrap(adjustableElements(in: view).first).accessibilityIncrement()
     waitForValue("45%", in: view)
 
@@ -167,8 +168,13 @@ final class PlaybackSliderAccessibilityTests: XCTestCase {
 
   /// Once the step settles, the bar shows the player's position again.
   func testSeekBar_AfterTheStepSettles_ShowsTheLivePositionAgain() throws {
-    let view = host(value: 0.4, spy: SeekSpy(), commitHold: 0)
+    var pendingReset: (() -> Void)?
+    let view = host(value: 0.4, spy: SeekSpy(), scheduleReset: { pendingReset = $0 })
     try XCTUnwrap(adjustableElements(in: view).first).accessibilityIncrement()
+    // The bar reads 40% before the step too, so see the held 45% first.
+    waitForValue("45%", in: view)
+    XCTAssertEqual(adjustableElements(in: view).first?.accessibilityValue, "45%")
+    try XCTUnwrap(pendingReset)()
     waitForValue("40%", in: view)
 
     XCTAssertEqual(adjustableElements(in: view).first?.accessibilityValue, "40%")
