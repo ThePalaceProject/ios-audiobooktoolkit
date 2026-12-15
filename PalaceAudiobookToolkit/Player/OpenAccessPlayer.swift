@@ -420,19 +420,17 @@ class OpenAccessPlayer: NSObject, Player {
     }
   }
 
+  /// Play and pause change the queue player and the position state that the
+  /// main thread also reads, so the debounced work runs on the main queue. A
+  /// background queue let two threads write the same properties at once.
   private func debouncePlayPauseAction(action: @escaping () -> Void) {
     debounceWorkItem?.cancel()
-    debounceWorkItem = DispatchWorkItem { [weak self] in
-      self?.synchronizedAccess(action)
+    let workItem = DispatchWorkItem { [weak self] in
+      guard self != nil else { return }
+      action()
     }
-    // PERFORMANCE OPTIMIZATION: Use background queue for debounced actions to reduce main thread pressure
-    DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.3, execute: debounceWorkItem!)
-  }
-
-  private func synchronizedAccess(_ action: () -> Void) {
-    objc_sync_enter(self)
-    defer { objc_sync_exit(self) }
-    action()
+    debounceWorkItem = workItem
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: workItem)
   }
 
   func unload() {
@@ -1260,7 +1258,12 @@ class OpenAccessPlayer: NSObject, Player {
     return items
   }
 
+  /// Registers the session handlers and the status observers once. A second
+  /// call adds nothing, so one system event runs each handler once.
   public func addPlayerObservers() {
+    guard !isObservingPlayerStatus else {
+      return
+    }
     NotificationCenter.default.addObserver(
       self,
       selector: #selector(handleAudioSessionInterruption(_:)),
@@ -1491,18 +1494,9 @@ extension OpenAccessPlayer {
     playbackStatePublisher.send(.stopped(trackPosition))
   }
 
+  /// Configures the shared audio session only; the session notifications are
+  /// registered in `addPlayerObservers`.
   public func setupAudioSession() {
-    NotificationCenter.default.addObserver(
-      self,
-      selector: #selector(handleAudioSessionInterruption(_:)),
-      name: AVAudioSession.interruptionNotification, object: AVAudioSession.sharedInstance()
-    )
-    NotificationCenter.default.addObserver(
-      self,
-      selector: #selector(handleAudioSessionRouteChange(_:)),
-      name: AVAudioSession.routeChangeNotification, object: AVAudioSession.sharedInstance()
-    )
-
     let session = AVAudioSession.sharedInstance()
     let configure: () -> Void = {
       do {
