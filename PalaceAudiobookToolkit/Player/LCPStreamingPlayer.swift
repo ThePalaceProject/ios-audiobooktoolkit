@@ -854,6 +854,7 @@ class LCPStreamingPlayer: OpenAccessPlayer, StreamingCapablePlayer {
             ATLog(.error, "🔊 [LCPStreamingPlayer] Failed to activate audio session: \(error)")
           }
 
+          isPausedByPatron.value = false
           avQueuePlayer.play()
           restorePlaybackRate()
 
@@ -937,6 +938,7 @@ class LCPStreamingPlayer: OpenAccessPlayer, StreamingCapablePlayer {
           ATLog(.error, "🔊 [LCPStreamingPlayer] Failed to activate audio session (lazy window): \(error)")
         }
 
+        isPausedByPatron.value = false
         avQueuePlayer.play()
         restorePlaybackRate()
 

@@ -95,8 +95,10 @@ class OpenAccessPlayer: NSObject, Player {
 
   var playbackRate: PlaybackRate {
     set {
-      avQueuePlayer.rate = PlaybackRate.convert(rate: newValue)
       savePlaybackRate(rate: newValue)
+      if isPlaying || !isPausedByPatron.value {
+        restorePlaybackRate()
+      }
     }
 
     get {
@@ -208,6 +210,10 @@ class OpenAccessPlayer: NSObject, Player {
   private var fulfillURL: URL?
   private(set) var isRefreshingToken = false
   private var wasPlayingBeforeInterruption = false
+  /// True from a patron's pause until the book is asked to play again. Setting
+  /// a rate starts a paused AVPlayer, so a seek or a speed change reads this
+  /// first. Locked because `pause()` can be called from any thread.
+  let isPausedByPatron = LockIsolated(false)
   /// Writes one device-log line per reason playback stops. Tests replace it with
   /// one that writes to a spy.
   var stopRecorder = PlaybackStopRecorder()
@@ -315,6 +321,7 @@ class OpenAccessPlayer: NSObject, Player {
       }
 
       queuedTrackPosition = nil
+      isPausedByPatron.value = false
       avQueuePlayer.play()
       restorePlaybackRate()
       isLoaded = true
@@ -377,6 +384,7 @@ class OpenAccessPlayer: NSObject, Player {
   }
 
   func play() {
+    isPausedByPatron.value = false
     debouncePlayPauseAction { [weak self] in
       guard let self else { return }
       if !self.isLoaded || self.currentTrackPosition == nil {
@@ -411,6 +419,7 @@ class OpenAccessPlayer: NSObject, Player {
   func pause() {
     if !isPausingForOwnReason {
       stopRecorder.record(.patronPause)
+      isPausedByPatron.value = true
     }
     debouncePlayPauseAction { [weak self] in
       guard let self else { return }
@@ -1010,7 +1019,7 @@ class OpenAccessPlayer: NSObject, Player {
         if shouldPlay {
           self.avQueuePlayer.play()
         }
-        self.restorePlaybackRate()
+        self.restorePlaybackRateAfterSeek(wasPlaying: shouldPlay)
         completion?(true)
       } else {
         completion?(false)
@@ -1176,7 +1185,7 @@ class OpenAccessPlayer: NSObject, Player {
       if success && shouldPlay {
         self.avQueuePlayer.play()
       }
-      self.restorePlaybackRate()
+      self.restorePlaybackRateAfterSeek(wasPlaying: shouldPlay, landedAt: success ? position : nil)
 
       DispatchQueue.main.async {
         completion?(success ? position : nil)
@@ -1186,6 +1195,19 @@ class OpenAccessPlayer: NSObject, Player {
 
   public func restorePlaybackRate() {
     avQueuePlayer.rate = PlaybackRate.convert(rate: playbackRate)
+  }
+
+  /// Leaves a book that the patron paused alone, and reports where it landed:
+  /// the periodic position runs only while audio plays. `wasPlaying` is false
+  /// for a playing book too when another seek has paused the player.
+  private func restorePlaybackRateAfterSeek(wasPlaying: Bool, landedAt position: TrackPosition? = nil) {
+    guard wasPlaying || !isPausedByPatron.value else {
+      if let position {
+        DispatchQueue.main.async { self.positionSubject.send(position) }
+      }
+      return
+    }
+    restorePlaybackRate()
   }
 
   public func handlePlaybackEnd(currentTrack _: any Track, completion: ((TrackPosition?) -> Void)?) {
@@ -1478,8 +1500,8 @@ class OpenAccessPlayer: NSObject, Player {
         if shouldPlay {
           self.avQueuePlayer.play()
         }
-        self.restorePlaybackRate()
         let actualPosition = TrackPosition(track: position.track, timestamp: safeTimestamp, tracks: position.tracks)
+        self.restorePlaybackRateAfterSeek(wasPlaying: shouldPlay, landedAt: actualPosition)
         completion?(actualPosition)
       } else {
         completion?(nil)

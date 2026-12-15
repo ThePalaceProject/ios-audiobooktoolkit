@@ -15,15 +15,16 @@ import XCTest
 
 /// Serves the fulfill response. The refresh uses `URLSession.shared`, which is
 /// not injectable, so the seam is a registered `URLProtocol`.
-private final class RefreshStubProtocol: URLProtocol, @unchecked Sendable {
+final class RefreshStubProtocol: URLProtocol, @unchecked Sendable {
   private static let lock = NSLock()
   private static var _statusCode = 200
   private static var _body = Data()
   private static var _requestCount = 0
+  private static var _delay: TimeInterval = 0
 
-  static func configure(statusCode: Int, body: Data) {
+  static func configure(statusCode: Int, body: Data, delay: TimeInterval = 0) {
     lock.lock(); defer { lock.unlock() }
-    _statusCode = statusCode; _body = body; _requestCount = 0
+    _statusCode = statusCode; _body = body; _requestCount = 0; _delay = delay
   }
 
   static var requestCount: Int {
@@ -42,8 +43,10 @@ private final class RefreshStubProtocol: URLProtocol, @unchecked Sendable {
     Self._requestCount += 1
     let statusCode = Self._statusCode
     let body = Self._body
+    let delay = Self._delay
     Self.lock.unlock()
 
+    if delay > 0 { Thread.sleep(forTimeInterval: delay) }
     let response = HTTPURLResponse(url: request.url!, statusCode: statusCode, httpVersion: nil, headerFields: nil)!
     client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
     client?.urlProtocol(self, didLoad: body)
