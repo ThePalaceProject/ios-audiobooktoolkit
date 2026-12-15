@@ -102,6 +102,14 @@ final class PlaybackSliderAccessibilityTests: XCTestCase {
     XCTAssertEqual(element.accessibilityValue, "40%")
   }
 
+  /// 0.29 is stored just under 29%, so the spoken percent rounds rather than
+  /// truncates.
+  func testSeekBar_SpokenValue_RoundsToTheNearestPercent() throws {
+    let element = try XCTUnwrap(adjustableElements(in: host(value: 0.29, spy: SeekSpy())).first)
+
+    XCTAssertEqual(element.accessibilityValue, "29%")
+  }
+
   func testSeekBar_VoiceOverIncrement_SeeksForwardOneStep() throws {
     let spy = SeekSpy()
     let element = try XCTUnwrap(adjustableElements(in: host(value: 0.4, spy: spy)).first)

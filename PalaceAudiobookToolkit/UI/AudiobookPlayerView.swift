@@ -772,7 +772,7 @@ struct PlaybackSliderView: View {
   @State private var isDragging: Bool = false
   @State private var isCommitting: Bool = false
   /// What VoiceOver reads for a position.
-  var spokenValue: (Double) -> String = { "\(Int($0 * 100))%" }
+  var spokenValue: (Double) -> String = { "\(Int(($0 * 100).rounded()))%" }
   /// How far one VoiceOver swipe up or down moves the position.
   var accessibilityStep: Double = 0.05
   var onChange: (_ value: Double) -> Void
