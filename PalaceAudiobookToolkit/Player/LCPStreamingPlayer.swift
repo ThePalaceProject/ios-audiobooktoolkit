@@ -553,7 +553,6 @@ class LCPStreamingPlayer: OpenAccessPlayer, StreamingCapablePlayer {
 
   override func configurePlayer() {
     setupAudioSession()
-    addPlayerObservers()
 
     avQueuePlayer.actionAtItemEnd = .none
     avQueuePlayer.automaticallyWaitsToMinimizeStalling = true
@@ -563,6 +562,9 @@ class LCPStreamingPlayer: OpenAccessPlayer, StreamingCapablePlayer {
 
   override func addPlayerObservers() {
     super.addPlayerObservers()
+    guard !isObservingTimeControlStatus else {
+      return
+    }
     avQueuePlayer.addObserver(self, forKeyPath: "timeControlStatus", options: [.new], context: nil)
     isObservingTimeControlStatus = true
   }

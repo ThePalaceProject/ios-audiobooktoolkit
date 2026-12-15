@@ -299,8 +299,7 @@ final class PlaybackStopRecorderTests: XCTestCase {
     XCTAssertEqual(sink.lines, [])
   }
 
-  /// The timeControlStatus observer is registered twice on the LCP player, so
-  /// each change arrives twice; the stop is still written once.
+  /// A status change that arrives twice still writes the stop once.
   func testStatus_PausedDeliveredTwice_WritesOneLine() {
     recorder.timeControlStatusDidChange(to: .playing, reasonForWaitingToPlay: nil, currentStatus: { .paused })
     recorder.timeControlStatusDidChange(to: .paused, reasonForWaitingToPlay: nil, currentStatus: { .paused })
