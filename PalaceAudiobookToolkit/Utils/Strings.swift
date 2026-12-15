@@ -174,11 +174,6 @@ enum Strings {
       value: "Downloading...",
       comment: "Downloading..."
     )
-    static let playbackSliderValueDescription = NSLocalizedString(
-      "Playback progress %.2f percent",
-      value: "Playback progress %.2f percent",
-      comment: "Playback slider value description for VoiceOver"
-    )
   }
 
   enum DownloadAnnouncements {

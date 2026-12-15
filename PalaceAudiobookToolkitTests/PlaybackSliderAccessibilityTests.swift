@@ -52,10 +52,9 @@ final class PlaybackSliderAccessibilityTests: XCTestCase {
   }
 
   private func host(value: Double, spy: SeekSpy) -> UIView {
-    let slider = PlaybackSliderView(
-      value: .constant(value),
-      spokenValue: { "\(Int(($0 * 100).rounded()))%" }
-    ) { spy.commits.append($0) }
+    // Built as AudiobookPlayerView builds it, so the spoken value is the one
+    // the app ships.
+    let slider = PlaybackSliderView(value: .constant(value)) { spy.commits.append($0) }
     let controller = UIHostingController(rootView: slider.frame(width: 300))
     let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 200))
     window.rootViewController = controller

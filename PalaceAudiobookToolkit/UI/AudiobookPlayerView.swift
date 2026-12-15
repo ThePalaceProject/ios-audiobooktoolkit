@@ -204,10 +204,7 @@ public struct AudiobookPlayerView: View {
           .font(.system(size: timeRemFontSize))
           .accessibilityLabel(Text("Time left in book: \(timeLeftInBookText)"))
 
-        PlaybackSliderView(
-          value: $playbackModel.playbackProgress,
-          spokenValue: { _ in playbackModel.playbackSliderValueDescription }
-        ) { newValue in
+        PlaybackSliderView(value: $playbackModel.playbackProgress) { newValue in
           playbackModel.move(to: newValue)
         }
         .padding(.horizontal)
