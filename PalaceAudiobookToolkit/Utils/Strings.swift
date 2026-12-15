@@ -12,7 +12,6 @@ enum Strings {
   enum Accessibility {
     static let addBookmarksButton = "addBookmarks"
     static let tableOfContentsButton = "tableOfContents"
-    static let audiobookPlaybackSlider = "audiobookPlaybackSlider"
     static let audiobookChapterTimeLeftLabel = "audiobookChapterTimeLeftLabel"
     static let audiobookTimeRemainingLabel = "audiobookTimeRemainingLabel"
     static let audiobookPlaybackSliderLabel = "audiobookPlaybackSliderLabel"
@@ -150,6 +149,11 @@ enum Strings {
   }
 
   enum ScrubberView {
+    static let playbackPosition = NSLocalizedString(
+      "Playback position",
+      value: "Playback position",
+      comment: "VoiceOver label for the audiobook seek bar"
+    )
     static let timeRemaining = NSLocalizedString(
       "%@ remaining",
       value: "%@ remaining",

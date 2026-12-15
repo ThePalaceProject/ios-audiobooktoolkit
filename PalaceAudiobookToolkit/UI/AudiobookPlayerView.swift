@@ -204,11 +204,13 @@ public struct AudiobookPlayerView: View {
           .font(.system(size: timeRemFontSize))
           .accessibilityLabel(Text("Time left in book: \(timeLeftInBookText)"))
 
-        PlaybackSliderView(value: $playbackModel.playbackProgress) { newValue in
+        PlaybackSliderView(
+          value: $playbackModel.playbackProgress,
+          spokenValue: { _ in playbackModel.playbackSliderValueDescription }
+        ) { newValue in
           playbackModel.move(to: newValue)
         }
         .padding(.horizontal)
-        .accessibilityLabel(Text("Playback slider value: \(playbackModel.playbackSliderValueDescription)"))
       }
 
       HStack(alignment: .firstTextBaseline) {
@@ -772,7 +774,16 @@ struct PlaybackSliderView: View {
   @State private var tempValue: Double?
   @State private var isDragging: Bool = false
   @State private var isCommitting: Bool = false
+  /// What VoiceOver reads for a position.
+  var spokenValue: (Double) -> String = { "\(Int($0 * 100))%" }
+  /// How far one VoiceOver swipe up or down moves the position.
+  var accessibilityStep: Double = 0.05
   var onChange: (_ value: Double) -> Void
+
+  /// The position one VoiceOver step moves to, kept within the track.
+  static func steppedValue(from value: Double, by step: Double) -> Double {
+    min(max(value + step, 0), 1)
+  }
 
   private let trackRest: CGFloat = 4
   private let trackActive: CGFloat = 6
@@ -821,21 +832,37 @@ struct PlaybackSliderView: View {
           .onEnded { _ in
             withAnimation(.easeOut(duration: 0.2)) { isDragging = false }
             if let finalValue = tempValue {
-              isCommitting = true
-              value = finalValue
-              // Salvaged from the removed AudiobookSlider: subtle completion haptic on seek commit.
-              UIImpactFeedbackGenerator(style: .light).impactOccurred()
-              onChange(finalValue)
-              DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                tempValue = nil
-                isCommitting = false
-              }
+              commit(finalValue)
             }
           }
       )
-      .accessibilityLabel(Strings.Accessibility.audiobookPlaybackSlider)
     }
     .frame(height: hitHeight)
+    // One element, so VoiceOver keeps focus on it while the position updates,
+    // and a swipe up or down seeks through the same path as a drag.
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(Text(Strings.ScrubberView.playbackPosition))
+    .accessibilityValue(spokenValue(displayValue))
+    .accessibilityAdjustableAction { direction in
+      switch direction {
+      case .increment: commit(Self.steppedValue(from: displayValue, by: accessibilityStep))
+      case .decrement: commit(Self.steppedValue(from: displayValue, by: -accessibilityStep))
+      @unknown default: break
+      }
+    }
+  }
+
+  private func commit(_ newValue: Double) {
+    isCommitting = true
+    tempValue = newValue
+    value = newValue
+    // Salvaged from the removed AudiobookSlider: subtle completion haptic on seek commit.
+    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    onChange(newValue)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+      tempValue = nil
+      isCommitting = false
+    }
   }
 
   private var displayValue: Double {

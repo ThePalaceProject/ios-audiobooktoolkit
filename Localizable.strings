@@ -10,6 +10,9 @@
 /* Minutes, seconds and hours */
 "%02d:%02d:%02d" = "%1$02d:%2$02d:%3$02d";
 
+/* VoiceOver label for the audiobook seek bar */
+"Playback position" = "Playback position";
+
 /* what is left in a time value */
 "%@ remaining" = "%@ remaining";
 

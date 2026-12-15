@@ -1,0 +1,131 @@
+//
+//  PlaybackSliderAccessibilityTests.swift
+//  PalaceAudiobookToolkitTests
+//
+//  The seek bar must be one adjustable VoiceOver element: a swipe up or down
+//  seeks, and focus stays on it while the position updates.
+//
+
+import SwiftUI
+import UIKit
+import XCTest
+@testable import PalaceAudiobookToolkit
+
+@MainActor
+final class PlaybackSliderAccessibilityTests: XCTestCase {
+
+  /// Hosted SwiftUI views publish an accessibility tree only while the
+  /// accessibility runtime is on, as it is under VoiceOver or XCUITest. This
+  /// turns on the same automation mode for the test and puts it back after.
+  private enum AutomationMode {
+    typealias Getter = @convention(c) () -> Int32
+    typealias Setter = @convention(c) (Int32) -> Void
+    static let symbols: (get: Getter, set: Setter)? = {
+      guard let handle = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW),
+            let get = dlsym(handle, "_AXSAutomationEnabled"),
+            let set = dlsym(handle, "_AXSSetAutomationEnabled") else { return nil }
+      return (unsafeBitCast(get, to: Getter.self), unsafeBitCast(set, to: Setter.self))
+    }()
+  }
+
+  private var originalAutomation: Int32?
+  private var window: UIWindow?
+
+  override func setUp() async throws {
+    try await super.setUp()
+    let symbols = try XCTUnwrap(AutomationMode.symbols, "the accessibility runtime cannot be reached")
+    originalAutomation = symbols.get()
+    symbols.set(1)
+  }
+
+  override func tearDown() async throws {
+    window?.isHidden = true
+    window = nil
+    if let originalAutomation, let symbols = AutomationMode.symbols {
+      symbols.set(originalAutomation)
+    }
+    try await super.tearDown()
+  }
+
+  private final class SeekSpy {
+    var commits: [Double] = []
+  }
+
+  private func host(value: Double, spy: SeekSpy) -> UIView {
+    let slider = PlaybackSliderView(
+      value: .constant(value),
+      spokenValue: { "\(Int(($0 * 100).rounded()))%" }
+    ) { spy.commits.append($0) }
+    let controller = UIHostingController(rootView: slider.frame(width: 300))
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 200))
+    window.rootViewController = controller
+    window.isHidden = false
+    controller.view.setNeedsLayout()
+    controller.view.layoutIfNeeded()
+    self.window = window
+    return controller.view
+  }
+
+  private func elements(in object: NSObject) -> [NSObject] {
+    var found: [NSObject] = []
+    let children: [NSObject]
+    if let list = object.accessibilityElements as? [NSObject] {
+      children = list
+    } else if let view = object as? UIView {
+      children = view.subviews
+    } else {
+      children = []
+    }
+    for child in children {
+      if child.isAccessibilityElement {
+        found.append(child)
+      } else {
+        found.append(contentsOf: elements(in: child))
+      }
+    }
+    return found
+  }
+
+  private func adjustableElements(in view: UIView) -> [NSObject] {
+    // The tree is built on the next run-loop turn after layout.
+    RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+    return elements(in: view).filter { $0.accessibilityTraits.contains(.adjustable) }
+  }
+
+  func testSeekBar_IsOneAdjustableElement_WithLabelAndValue() throws {
+    let view = host(value: 0.4, spy: SeekSpy())
+
+    let adjustable = adjustableElements(in: view)
+
+    XCTAssertEqual(adjustable.count, 1)
+    let element = try XCTUnwrap(adjustable.first)
+    XCTAssertEqual(element.accessibilityLabel, Strings.ScrubberView.playbackPosition)
+    XCTAssertEqual(element.accessibilityValue, "40%")
+  }
+
+  func testSeekBar_VoiceOverIncrement_SeeksForwardOneStep() throws {
+    let spy = SeekSpy()
+    let element = try XCTUnwrap(adjustableElements(in: host(value: 0.4, spy: spy)).first)
+
+    element.accessibilityIncrement()
+
+    XCTAssertEqual(spy.commits.count, 1)
+    XCTAssertEqual(try XCTUnwrap(spy.commits.first), 0.45, accuracy: 0.0001)
+  }
+
+  func testSeekBar_VoiceOverDecrement_SeeksBackOneStep() throws {
+    let spy = SeekSpy()
+    let element = try XCTUnwrap(adjustableElements(in: host(value: 0.4, spy: spy)).first)
+
+    element.accessibilityDecrement()
+
+    XCTAssertEqual(spy.commits.count, 1)
+    XCTAssertEqual(try XCTUnwrap(spy.commits.first), 0.35, accuracy: 0.0001)
+  }
+
+  func testSteppedValue_StaysWithinTheTrack() {
+    XCTAssertEqual(PlaybackSliderView.steppedValue(from: 0.98, by: 0.05), 1)
+    XCTAssertEqual(PlaybackSliderView.steppedValue(from: 0.02, by: -0.05), 0)
+    XCTAssertEqual(PlaybackSliderView.steppedValue(from: 0.5, by: 0.05), 0.55, accuracy: 0.0001)
+  }
+}
