@@ -110,6 +110,13 @@ final class PlaybackSliderAccessibilityTests: XCTestCase {
     XCTAssertEqual(element.accessibilityValue, "29%")
   }
 
+  /// A position just past the chapter end reads as 100%, never more.
+  func testSeekBar_SpokenValue_PastTheEnd_ReadsOneHundredPercent() throws {
+    let element = try XCTUnwrap(adjustableElements(in: host(value: 1.02, spy: SeekSpy())).first)
+
+    XCTAssertEqual(element.accessibilityValue, "100%")
+  }
+
   func testSeekBar_VoiceOverIncrement_SeeksForwardOneStep() throws {
     let spy = SeekSpy()
     let element = try XCTUnwrap(adjustableElements(in: host(value: 0.4, spy: spy)).first)
