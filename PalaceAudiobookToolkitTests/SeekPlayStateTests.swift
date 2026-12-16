@@ -43,6 +43,13 @@ final class SeekPlayStateTests: XCTestCase {
     override func configurePlayer() {}
     override func addPlayerObservers() {}
     var finishedRebuilds = 0
+    /// Seconds to add before a new item counts as loaded.
+    var loadDelay: TimeInterval = 0
+    override func waitForItemReady(_ item: AVPlayerItem, timeout: TimeInterval, completion: @escaping (Bool) -> Void) {
+      super.waitForItemReady(item, timeout: timeout) { [loadDelay] ready in
+        DispatchQueue.main.asyncAfter(deadline: .now() + loadDelay) { completion(ready) }
+      }
+    }
     override func buildPlayerItems(fromTracks tracks: [any Track]) -> [AVPlayerItem] {
       tracks.map(SeekPlayStateTests.silentItem)
     }
@@ -62,6 +69,20 @@ final class SeekPlayStateTests: XCTestCase {
     override func configurePlayer() {}
     override func addPlayerObservers() {}
     override func removePlayerObservers() {}
+    override func buildPlayerItem(for track: any Track, index _: Int) -> AVPlayerItem {
+      SeekPlayStateTests.silentItem(for: track)
+    }
+  }
+
+  /// Lands every seek 0.6 s late, after a pause made meanwhile has acted, as
+  /// audio that is not loaded yet does. It stores nothing, so an existing queue
+  /// player can be turned into one.
+  private final class SlowSeekQueuePlayer: AVQueuePlayer {
+    override func seek(to time: CMTime, completionHandler: @escaping @Sendable (Bool) -> Void) {
+      super.seek(to: time) { finished in
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.6) { completionHandler(finished) }
+      }
+    }
   }
 
   // MARK: - Fixture
@@ -103,6 +124,39 @@ final class SeekPlayStateTests: XCTestCase {
     XCTAssertTrue(condition(), what)
   }
 
+  /// AVPlayer reports the 1.0 of its own `play()` for a few hundredths of a
+  /// second after the chosen speed is set, so a speed counts once it has held.
+  private func assertPlays(
+    _ player: OpenAccessPlayer, at rate: Float = 1.5, _ message: String, file: StaticString = #filePath, line: UInt = #line
+  ) async {
+    let start = Date()
+    var heldSince: Date?
+    while Date().timeIntervalSince(start) < 5 {
+      let now = Date()
+      if player.avQueuePlayer.rate == rate {
+        if now.timeIntervalSince(heldSince ?? now) >= 0.2 { return }
+        heldSince = heldSince ?? now
+      } else {
+        heldSince = nil
+      }
+      try? await Task.sleep(nanoseconds: 10_000_000)
+    }
+    XCTFail("\(message): the speed is \(player.avQueuePlayer.rate), not a steady \(rate)", file: file, line: line)
+  }
+
+  /// A skip with a time limit: one that never lands fails the test instead of
+  /// holding up the run.
+  private func skip(_ player: OpenAccessPlayer, by interval: TimeInterval) async -> TrackPosition? {
+    let landed = expectation(description: "the skip of \(interval) s landed")
+    var place: TrackPosition?
+    Task { @MainActor in
+      place = await player.skipPlayhead(interval)
+      landed.fulfill()
+    }
+    await fulfillment(of: [landed], timeout: 15)
+    return place
+  }
+
   /// `play()` and `pause()` act 0.3 s after the call.
   private func letDebouncedActionsRun() async {
     try? await Task.sleep(nanoseconds: 800_000_000)
@@ -129,7 +183,7 @@ final class SeekPlayStateTests: XCTestCase {
     }
     player.skipCoalesceWindow = 0
     try await player.play(at: position(track, seconds))
-    XCTAssertEqual(player.avQueuePlayer.rate, 1.5, "precondition: the book plays at the chosen speed")
+    await assertPlays(player, "precondition: the book plays at the chosen speed")
     if !playing {
       player.pause()
       await waitUntil("precondition: the book is paused") { player.avQueuePlayer.rate == 0 }
@@ -158,7 +212,7 @@ final class SeekPlayStateTests: XCTestCase {
     for kind in Kind.allCases {
       for interval in [30.0, -30.0] {
         let player = try await makePlayer(kind, playing: false)
-        let landed = await player.skipPlayhead(interval)
+        let landed = await skip(player, by: interval)
         XCTAssertEqual(landed?.timestamp ?? 0, 50 + interval, accuracy: 2)
         XCTAssertEqual(player.avQueuePlayer.rate, 0, "\(kind): a skip of \(interval) s started a paused book")
       }
@@ -188,11 +242,11 @@ final class SeekPlayStateTests: XCTestCase {
   ]
 
   func testSkipIntoAnotherTrack_WhilePaused_StaysPaused() async throws {
-    for skip in skipsIntoAnotherTrack {
-      let player = try await makePlayer(skip.kind, at: skip.from, skip.seconds, playing: false)
-      let landed = await player.skipPlayhead(skip.interval)
+    for move in skipsIntoAnotherTrack {
+      let player = try await makePlayer(move.kind, at: move.from, move.seconds, playing: false)
+      let landed = await skip(player, by: move.interval)
       XCTAssertEqual(landed?.track.key, tracks[1].key)
-      XCTAssertEqual(player.avQueuePlayer.rate, 0, "\(skip) started a paused book")
+      XCTAssertEqual(player.avQueuePlayer.rate, 0, "\(move) started a paused book")
     }
   }
 
@@ -234,17 +288,138 @@ final class SeekPlayStateTests: XCTestCase {
     }
   }
 
+  func testPlay_AfterAPausedSkip_StartsWhereTheSkipLanded() async throws {
+    for move in skipsIntoAnotherTrack + [(.openAccess, 0, 50, 30), (.openAccess, 0, 50, -30), (.lcp, 0, 50, 30)] {
+      let player = try await makePlayer(move.kind, at: move.from, move.seconds, playing: false)
+      let skipped = await skip(player, by: move.interval)
+      let landed = try XCTUnwrap(skipped, "\(move)")
+      player.play()
+      await assertPlays(player, "\(move): the book plays")
+      let now = try XCTUnwrap(player.currentTrackPosition, "\(move)")
+      XCTAssertEqual(now.track.key, landed.track.key, "\(move)")
+      XCTAssertEqual(now.timestamp, landed.timestamp, accuracy: 2, "\(move)")
+    }
+  }
+
+  // MARK: - Pause and a seek at almost the same time
+
+  /// Seeks and returns the rate at the landing: nothing stops the player again
+  /// when a seek lands after the pause has acted.
+  private func rateAtLanding(_ player: OpenAccessPlayer, of target: TrackPosition, then action: () -> Void = {}) async -> Float {
+    let landed = expectation(description: "the seek landed")
+    let rate = LockIsolated<Float>(-1)
+    player.seekTo(position: target) { _ in
+      rate.value = player.avQueuePlayer.rate
+      landed.fulfill()
+    }
+    action()
+    await fulfillment(of: [landed], timeout: 15)
+    return rate.value
+  }
+
+  /// A pause stops the player 0.3 s after the tap, so a seek made next still
+  /// finds it playing.
+  func testPauseThenSeek_BeforeThePauseActs_StaysPaused() async throws {
+    for kind in Kind.allCases {
+      for target in [position(0, 20), position(0, 90), position(1, 10)] {
+        let player = try await makePlayer(kind, playing: true)
+        player.pause()
+        let rate = await rateAtLanding(player, of: target)
+        XCTAssertEqual(rate, 0, "\(kind), track \(target.track.index): the landing started a paused book")
+        await letDebouncedActionsRun()
+        XCTAssertEqual(player.avQueuePlayer.rate, 0, "\(kind), track \(target.track.index)")
+      }
+    }
+  }
+
+  func testPause_WhileASlowSeekIsInFlight_StaysPausedWhenItLands() async throws {
+    for kind in Kind.allCases {
+      for target in [position(0, 90), position(1, 10)] {
+        let player = try await makePlayer(kind, playing: true)
+        object_setClass(player.avQueuePlayer, SlowSeekQueuePlayer.self)
+        let rate = await rateAtLanding(player, of: target) { player.pause() }
+        XCTAssertEqual(rate, 0, "\(kind), track \(target.track.index): the landing started a paused book")
+        await letDebouncedActionsRun()
+        XCTAssertEqual(player.avQueuePlayer.rate, 0, "\(kind), track \(target.track.index): the book plays on")
+      }
+    }
+  }
+
+  func testPlay_WhileASlowSeekIsInFlight_PlaysFromTheLanding() async throws {
+    for kind in Kind.allCases {
+      let player = try await makePlayer(kind, playing: false)
+      object_setClass(player.avQueuePlayer, SlowSeekQueuePlayer.self)
+      _ = await rateAtLanding(player, of: position(0, 90)) { player.play() }
+      await assertPlays(player, "\(kind)")
+    }
+  }
+
+  /// Rebuilds the queue the way a token refresh or a finished download does,
+  /// and returns the rate when the rebuild has finished.
+  private func rateAfterResumingRebuild(_ player: OpenAccessPlayer) async -> Float {
+    let rebuilt = expectation(description: "the rebuild finished")
+    let rate = LockIsolated<Float>(-1)
+    player.rebuildPlayerQueueAndNavigate(to: position(1, 10), shouldResumePlayback: true) { _ in
+      rate.value = player.avQueuePlayer.rate
+      rebuilt.fulfill()
+    }
+    await fulfillment(of: [rebuilt], timeout: 15)
+    return rate.value
+  }
+
+  func testPauseThenResumingRebuild_StaysPaused() async throws {
+    for kind in Kind.allCases {
+      let player = try await makePlayer(kind, playing: true)
+      player.pause()
+      let rate = await rateAfterResumingRebuild(player)
+      XCTAssertEqual(rate, 0, "\(kind): the rebuild started a paused book")
+    }
+  }
+
+  /// The item loads for longer than the pause needs to act.
+  func testPause_WhileAResumingRebuildLoads_StaysPaused() async throws {
+    let made = try await makePlayer(playing: true)
+    let player = try XCTUnwrap(made as? SilentPlayer)
+    player.loadDelay = 1
+    player.pause()
+    let rate = await rateAfterResumingRebuild(player)
+    XCTAssertEqual(rate, 0, "the rebuild started a paused book")
+  }
+
+  func testResumingRebuild_WhilePlaying_PlaysOn() async throws {
+    for kind in Kind.allCases {
+      let player = try await makePlayer(kind, playing: true)
+      _ = await rateAfterResumingRebuild(player)
+      await assertPlays(player, "\(kind): after the rebuild")
+    }
+  }
+
+  /// Only a patron's pause holds the book back: a seek or a new speed after
+  /// another stop plays on, as before.
+  func testSeekAndSpeedChange_WhenStoppedWithoutAPatronPause_Play() async throws {
+    for kind in Kind.allCases {
+      UserDefaults.standard.set(PlaybackRate.oneAndAHalfTime.rawValue, forKey: rateKey)
+      let player = try await makePlayer(kind, playing: true)
+      player.avQueuePlayer.pause()
+      _ = await barSeek(player, to: position(0, 90))
+      await assertPlays(player, "\(kind): after a seek")
+      player.avQueuePlayer.pause()
+      player.playbackRate = .doubleTime
+      await assertPlays(player, at: 2, "\(kind): after a speed change")
+    }
+  }
+
   // MARK: - Playing: the book plays on at the chosen speed
 
   func testSkipAndBarSeek_WhilePlaying_PlayOnAtTheChosenSpeed() async throws {
     for kind in Kind.allCases {
       let player = try await makePlayer(kind, playing: true)
-      _ = await player.skipPlayhead(30)
-      XCTAssertEqual(player.avQueuePlayer.rate, 1.5, "\(kind): after a skip forward")
-      _ = await player.skipPlayhead(-30)
-      XCTAssertEqual(player.avQueuePlayer.rate, 1.5, "\(kind): after a skip back")
+      _ = await skip(player, by: 30)
+      await assertPlays(player, "\(kind): after a skip forward")
+      _ = await skip(player, by: -30)
+      await assertPlays(player, "\(kind): after a skip back")
       _ = await barSeek(player, to: position(0, 90))
-      XCTAssertEqual(player.avQueuePlayer.rate, 1.5, "\(kind): after a bar seek")
+      await assertPlays(player, "\(kind): after a bar seek")
     }
   }
 
@@ -252,16 +427,16 @@ final class SeekPlayStateTests: XCTestCase {
     for kind in Kind.allCases {
       let player = try await makePlayer(kind, playing: true)
       await seekTwiceAtOnce(player)
-      XCTAssertEqual(player.avQueuePlayer.rate, 1.5, "\(kind): two quick seeks stopped a playing book")
+      await assertPlays(player, "\(kind): two quick seeks stopped a playing book")
     }
   }
 
   func testSkipIntoAnotherTrack_WhilePlaying_PlaysOn() async throws {
-    for skip in skipsIntoAnotherTrack {
-      let player = try await makePlayer(skip.kind, at: skip.from, skip.seconds, playing: true)
-      let landed = await player.skipPlayhead(skip.interval)
+    for move in skipsIntoAnotherTrack {
+      let player = try await makePlayer(move.kind, at: move.from, move.seconds, playing: true)
+      let landed = await skip(player, by: move.interval)
       XCTAssertEqual(landed?.track.key, tracks[1].key)
-      XCTAssertEqual(player.avQueuePlayer.rate, 1.5, "\(skip) stopped a playing book")
+      await assertPlays(player, "\(move) stopped a playing book")
     }
   }
 
@@ -270,7 +445,7 @@ final class SeekPlayStateTests: XCTestCase {
       UserDefaults.standard.set(PlaybackRate.oneAndAHalfTime.rawValue, forKey: rateKey)
       let player = try await makePlayer(kind, playing: true)
       player.playbackRate = .doubleTime
-      XCTAssertEqual(player.avQueuePlayer.rate, 2, "\(kind)")
+      await assertPlays(player, at: 2, "\(kind)")
     }
   }
 
@@ -282,9 +457,9 @@ final class SeekPlayStateTests: XCTestCase {
     for kind in Kind.allCases {
       let player = try await makePlayer(kind, playing: false)
       player.play()
-      await waitUntil("\(kind): the book plays again") { player.avQueuePlayer.rate == 1.5 }
+      await assertPlays(player, "\(kind): the book plays again")
       await seekTwiceAtOnce(player)
-      XCTAssertEqual(player.avQueuePlayer.rate, 1.5, "\(kind)")
+      await assertPlays(player, "\(kind)")
     }
   }
 
@@ -293,12 +468,12 @@ final class SeekPlayStateTests: XCTestCase {
     for kind in Kind.allCases {
       let player = try await makePlayer(kind, at: 1, playing: false)
       try await player.play(at: position(1, 0))
-      XCTAssertEqual(player.avQueuePlayer.rate, 1.5, "\(kind)")
+      await assertPlays(player, "\(kind)")
       let landed = expectation(description: "second seek landed")
       player.seekTo(position: position(1, 70), completion: nil)
       player.seekTo(position: position(1, 90)) { _ in landed.fulfill() }
       await fulfillment(of: [landed], timeout: 15)
-      XCTAssertEqual(player.avQueuePlayer.rate, 1.5, "\(kind)")
+      await assertPlays(player, "\(kind)")
     }
   }
 
@@ -318,7 +493,11 @@ final class SeekPlayStateTests: XCTestCase {
       let rebuilds = player.finishedRebuilds
       player.refreshBearerTokenAndRebuildQueue()
       await waitUntil("the refresh rebuilds the queue") { player.finishedRebuilds > rebuilds }
-      XCTAssertEqual(player.avQueuePlayer.rate, playing ? 1.5 : 0, "left \(playing ? "playing" : "paused")")
+      if playing {
+        await assertPlays(player, "left playing")
+      } else {
+        XCTAssertEqual(player.avQueuePlayer.rate, 0, "left paused")
+      }
     }
   }
 }
