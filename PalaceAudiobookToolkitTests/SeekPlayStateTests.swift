@@ -193,9 +193,14 @@ final class SeekPlayStateTests: XCTestCase {
 
   /// What the player's scrubber does: the manager hands the target to `seekTo`.
   private func barSeek(_ player: OpenAccessPlayer, to target: TrackPosition) async -> TrackPosition? {
-    await withCheckedContinuation { continuation in
-      player.seekTo(position: target) { continuation.resume(returning: $0) }
+    let landed = expectation(description: "the seek landed")
+    let place = LockIsolated<TrackPosition?>(nil)
+    player.seekTo(position: target) {
+      place.value = $0
+      landed.fulfill()
     }
+    await fulfillment(of: [landed], timeout: 15)
+    return place.value
   }
 
   /// The first seek has paused the player when the second one starts.
@@ -284,7 +289,7 @@ final class SeekPlayStateTests: XCTestCase {
       player.playbackRate = .doubleTime
       XCTAssertEqual(player.avQueuePlayer.rate, 0, "\(kind): a speed change started a paused book")
       player.play()
-      await waitUntil("\(kind): the next play uses the new speed") { player.avQueuePlayer.rate == 2 }
+      await assertPlays(player, at: 2, "\(kind): the next play uses the new speed")
     }
   }
 
@@ -445,7 +450,7 @@ final class SeekPlayStateTests: XCTestCase {
       UserDefaults.standard.set(PlaybackRate.oneAndAHalfTime.rawValue, forKey: rateKey)
       let player = try await makePlayer(kind, playing: true)
       player.playbackRate = .doubleTime
-      await assertPlays(player, at: 2, "\(kind)")
+      XCTAssertEqual(player.avQueuePlayer.rate, 2, "\(kind)")
     }
   }
 
