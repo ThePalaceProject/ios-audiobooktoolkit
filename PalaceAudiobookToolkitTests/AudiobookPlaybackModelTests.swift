@@ -692,13 +692,12 @@ final class AudiobookPlaybackModelPlayStateTests: XCTestCase {
   }
 
   /// The limit only ends a run where the event never comes.
-  private func waitUntil(_ what: String, _ condition: @escaping () -> Bool) {
-    let met = expectation(description: what)
-    func check() {
-      if condition() { met.fulfill() } else { DispatchQueue.main.asyncAfter(deadline: .now() + 0.01, execute: check) }
+  private func waitUntil(_ what: String, _ condition: () -> Bool) {
+    let limit = Date().addingTimeInterval(30)
+    while !condition(), Date() < limit {
+      RunLoop.main.run(until: Date().addingTimeInterval(0.01))
     }
-    check()
-    wait(for: [met], timeout: 30)
+    XCTAssertTrue(condition(), "never happened: \(what)")
   }
 
   func test_pausedAndLoaded_nothingReadsThePlayerOnceTheOpenSettles() {
