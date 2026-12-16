@@ -18,12 +18,12 @@ struct ChapterCell: View {
     Button {
       action()
     } label: {
-      HStack {
+      NameAndTimeRow {
         Text(chapter.title)
           .palaceFont(.body)
           .foregroundColor(isCurrentChapter ? .accentColor : .primary)
           .fontWeight(isCurrentChapter ? .semibold : .regular)
-        Spacer()
+      } time: {
         Text(HumanReadableTimestamp(timeInterval: chapter.duration ?? chapter.position.track.duration).timecode)
           .accessibility(label: Text(HumanReadableTimestamp(timeInterval: chapter.duration ?? 0.0)
               .accessibleDescription
@@ -41,5 +41,29 @@ struct ChapterCell: View {
       )
     }
     .buttonStyle(.plain)
+  }
+}
+
+// MARK: - NameAndTimeRow
+
+/// A name with its time at the right. The time goes under the name at the
+/// accessibility text sizes, where the two do not fit side by side on a phone.
+struct NameAndTimeRow<Name: View, Time: View>: View {
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+  @ViewBuilder var name: Name
+  @ViewBuilder var time: Time
+
+  var body: some View {
+    let layout = dynamicTypeSize.isAccessibilitySize
+      ? AnyLayout(VStackLayout(alignment: .leading))
+      : AnyLayout(HStackLayout())
+    layout {
+      name
+        // A button centers the lines of a wrapped text unless told otherwise.
+        .multilineTextAlignment(.leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+      time
+        .fixedSize()
+    }
   }
 }
