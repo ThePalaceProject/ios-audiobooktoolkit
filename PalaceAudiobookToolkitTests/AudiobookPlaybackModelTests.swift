@@ -845,11 +845,16 @@ final class AudiobookPlaybackModelPlayStateTests: XCTestCase {
       queueTick(stallDelay: shortDelay)
       queueTick(stallDelay: Self.neverStalls)
     }
-    // Past the short deadlines. A longer wait cannot change the result.
-    wait(shortDelay * 3)
+    // Past the short deadlines. A longer run cannot change the result.
+    RunLoop.main.run(until: Date().addingTimeInterval(shortDelay * 3))
 
     XCTAssertFalse(model.isWatchingForLoading)
     XCTAssertTrue(model.isWatchingForStall)
     XCTAssertEqual(model.stallWatchFireCount, 0, "a tick must move the stall deadline, not queue a callback")
+
+    // The last tick must still move the deadline, not only the first.
+    queueTick(stallDelay: 0.1)
+    waitUntil("the stall watch fires after the last tick") { self.model.stallWatchFireCount > 0 }
+    XCTAssertEqual(model.stallWatchFireCount, 1)
   }
 }
