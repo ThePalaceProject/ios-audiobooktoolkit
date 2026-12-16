@@ -43,6 +43,13 @@ final class SeekPlayStateTests: XCTestCase {
     override func configurePlayer() {}
     override func addPlayerObservers() {}
     var finishedRebuilds = 0
+    /// Seconds to add before a new item counts as loaded.
+    var loadDelay: TimeInterval = 0
+    override func waitForItemReady(_ item: AVPlayerItem, timeout: TimeInterval, completion: @escaping (Bool) -> Void) {
+      super.waitForItemReady(item, timeout: timeout) { [loadDelay] ready in
+        DispatchQueue.main.asyncAfter(deadline: .now() + loadDelay) { completion(ready) }
+      }
+    }
     override func buildPlayerItems(fromTracks tracks: [any Track]) -> [AVPlayerItem] {
       tracks.map(SeekPlayStateTests.silentItem)
     }
@@ -62,6 +69,20 @@ final class SeekPlayStateTests: XCTestCase {
     override func configurePlayer() {}
     override func addPlayerObservers() {}
     override func removePlayerObservers() {}
+    override func buildPlayerItem(for track: any Track, index _: Int) -> AVPlayerItem {
+      SeekPlayStateTests.silentItem(for: track)
+    }
+  }
+
+  /// Lands every seek 0.6 s late, after a pause made meanwhile has acted, as
+  /// audio that is not loaded yet does. It stores nothing, so an existing queue
+  /// player can be turned into one.
+  private final class SlowSeekQueuePlayer: AVQueuePlayer {
+    override func seek(to time: CMTime, completionHandler: @escaping @Sendable (Bool) -> Void) {
+      super.seek(to: time) { finished in
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.6) { completionHandler(finished) }
+      }
+    }
   }
 
   // MARK: - Fixture
@@ -231,6 +252,127 @@ final class SeekPlayStateTests: XCTestCase {
       XCTAssertEqual(player.avQueuePlayer.rate, 0, "\(kind): a speed change started a paused book")
       player.play()
       await waitUntil("\(kind): the next play uses the new speed") { player.avQueuePlayer.rate == 2 }
+    }
+  }
+
+  func testPlay_AfterAPausedSkip_StartsWhereTheSkipLanded() async throws {
+    for skip in skipsIntoAnotherTrack + [(.openAccess, 0, 50, 30), (.openAccess, 0, 50, -30), (.lcp, 0, 50, 30)] {
+      let player = try await makePlayer(skip.kind, at: skip.from, skip.seconds, playing: false)
+      let skipped = await player.skipPlayhead(skip.interval)
+      let landed = try XCTUnwrap(skipped, "\(skip)")
+      player.play()
+      await waitUntil("\(skip): the book plays") { player.avQueuePlayer.rate == 1.5 }
+      let now = try XCTUnwrap(player.currentTrackPosition, "\(skip)")
+      XCTAssertEqual(now.track.key, landed.track.key, "\(skip)")
+      XCTAssertEqual(now.timestamp, landed.timestamp, accuracy: 2, "\(skip)")
+    }
+  }
+
+  // MARK: - Pause and a seek at almost the same time
+
+  /// Seeks and returns the rate at the landing: nothing stops the player again
+  /// when a seek lands after the pause has acted.
+  private func rateAtLanding(_ player: OpenAccessPlayer, of target: TrackPosition, then action: () -> Void = {}) async -> Float {
+    let landed = expectation(description: "the seek landed")
+    let rate = LockIsolated<Float>(-1)
+    player.seekTo(position: target) { _ in
+      rate.value = player.avQueuePlayer.rate
+      landed.fulfill()
+    }
+    action()
+    await fulfillment(of: [landed], timeout: 15)
+    return rate.value
+  }
+
+  /// A pause stops the player 0.3 s after the tap, so a seek made next still
+  /// finds it playing.
+  func testPauseThenSeek_BeforeThePauseActs_StaysPaused() async throws {
+    for kind in Kind.allCases {
+      for target in [position(0, 20), position(0, 90), position(1, 10)] {
+        let player = try await makePlayer(kind, playing: true)
+        player.pause()
+        let rate = await rateAtLanding(player, of: target)
+        XCTAssertEqual(rate, 0, "\(kind), track \(target.track.index): the landing started a paused book")
+        await letDebouncedActionsRun()
+        XCTAssertEqual(player.avQueuePlayer.rate, 0, "\(kind), track \(target.track.index)")
+      }
+    }
+  }
+
+  func testPause_WhileASlowSeekIsInFlight_StaysPausedWhenItLands() async throws {
+    for kind in Kind.allCases {
+      for target in [position(0, 90), position(1, 10)] {
+        let player = try await makePlayer(kind, playing: true)
+        object_setClass(player.avQueuePlayer, SlowSeekQueuePlayer.self)
+        let rate = await rateAtLanding(player, of: target) { player.pause() }
+        XCTAssertEqual(rate, 0, "\(kind), track \(target.track.index): the landing started a paused book")
+        await letDebouncedActionsRun()
+        XCTAssertEqual(player.avQueuePlayer.rate, 0, "\(kind), track \(target.track.index): the book plays on")
+      }
+    }
+  }
+
+  func testPlay_WhileASlowSeekIsInFlight_PlaysFromTheLanding() async throws {
+    for kind in Kind.allCases {
+      let player = try await makePlayer(kind, playing: false)
+      object_setClass(player.avQueuePlayer, SlowSeekQueuePlayer.self)
+      let rate = await rateAtLanding(player, of: position(0, 90)) { player.play() }
+      XCTAssertEqual(rate, 1.5, "\(kind)")
+    }
+  }
+
+  /// Rebuilds the queue the way a token refresh or a finished download does,
+  /// and returns the rate when the rebuild has finished.
+  private func rateAfterResumingRebuild(_ player: OpenAccessPlayer) async -> Float {
+    let rebuilt = expectation(description: "the rebuild finished")
+    let rate = LockIsolated<Float>(-1)
+    player.rebuildPlayerQueueAndNavigate(to: position(1, 10), shouldResumePlayback: true) { _ in
+      rate.value = player.avQueuePlayer.rate
+      rebuilt.fulfill()
+    }
+    await fulfillment(of: [rebuilt], timeout: 15)
+    return rate.value
+  }
+
+  func testPauseThenResumingRebuild_StaysPaused() async throws {
+    for kind in Kind.allCases {
+      let player = try await makePlayer(kind, playing: true)
+      player.pause()
+      let rate = await rateAfterResumingRebuild(player)
+      XCTAssertEqual(rate, 0, "\(kind): the rebuild started a paused book")
+    }
+  }
+
+  /// The item loads for longer than the pause needs to act.
+  func testPause_WhileAResumingRebuildLoads_StaysPaused() async throws {
+    let made = try await makePlayer(playing: true)
+    let player = try XCTUnwrap(made as? SilentPlayer)
+    player.loadDelay = 1
+    player.pause()
+    let rate = await rateAfterResumingRebuild(player)
+    XCTAssertEqual(rate, 0, "the rebuild started a paused book")
+  }
+
+  func testResumingRebuild_WhilePlaying_PlaysOn() async throws {
+    for kind in Kind.allCases {
+      let player = try await makePlayer(kind, playing: true)
+      let rate = await rateAfterResumingRebuild(player)
+      XCTAssertEqual(rate, 1.5, "\(kind): the rebuild stopped a playing book")
+    }
+  }
+
+  /// Only a patron's pause holds the book back: a seek or a new speed after
+  /// another stop plays on, as before.
+  func testSeekAndSpeedChange_WhenStoppedWithoutAPatronPause_Play() async throws {
+    for kind in Kind.allCases {
+      UserDefaults.standard.set(PlaybackRate.oneAndAHalfTime.rawValue, forKey: rateKey)
+      let player = try await makePlayer(kind, playing: true)
+      player.avQueuePlayer.pause()
+      _ = await barSeek(player, to: position(0, 90))
+      XCTAssertEqual(player.avQueuePlayer.rate, 1.5, "\(kind): after a seek")
+      player.avQueuePlayer.pause()
+      player.playbackRate = .doubleTime
+      XCTAssertEqual(player.avQueuePlayer.rate, 2, "\(kind): after a speed change")
     }
   }
 

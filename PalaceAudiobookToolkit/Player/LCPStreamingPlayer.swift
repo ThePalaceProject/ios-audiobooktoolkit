@@ -1049,7 +1049,7 @@ class LCPStreamingPlayer: OpenAccessPlayer, StreamingCapablePlayer {
         guard let self else {
           completion?(false); return
         }
-        if wasPlaying && shouldResumePlayback {
+        if wasPlaying && shouldResumePlayback && !isPausedByPatron.value {
           suppressAudibleUntilPlaying = true
           avQueuePlayer.isMuted = true
           avQueuePlayer.play()
@@ -1162,7 +1162,7 @@ class LCPStreamingPlayer: OpenAccessPlayer, StreamingCapablePlayer {
   }
 
   // Build a single item for a specific index using the same priority: local file -> streaming -> placeholder
-  private func buildPlayerItem(for track: any Track, index: Int) -> AVPlayerItem {
+  func buildPlayerItem(for track: any Track, index: Int) -> AVPlayerItem {
     if let lcpTrack = track as? LCPTrack,
        !forceStreamingTrackKeys.contains(track.key),
        let task = lcpTrack.downloadTask as? LCPDownloadTask,

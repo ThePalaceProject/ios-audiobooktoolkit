@@ -753,10 +753,9 @@ class OpenAccessPlayer: NSObject, Player {
 
     let targetTimestamp = trackPosition?.timestamp ?? 0.0
     navigateToItem(at: targetIndex, with: targetTimestamp) { [weak self] success in
-      if success && wasPlaying && shouldResumePlayback {
-        // Restore playback state after successful navigation
-        self?.avQueuePlayer.play()
-        self?.restorePlaybackRate()
+      if let self, success, wasPlaying, shouldResumePlayback, !isPausedByPatron.value {
+        avQueuePlayer.play()
+        restorePlaybackRate()
       }
       completion?(success)
     }
@@ -983,8 +982,6 @@ class OpenAccessPlayer: NSObject, Player {
   }
 
   public func navigateToItem(at index: Int, with timestamp: TimeInterval, completion: ((Bool) -> Void)? = nil) {
-    let shouldPlay = avQueuePlayer.rate > 0
-
     avQueuePlayer.pause()
 
     for _ in 0..<index {
@@ -998,11 +995,11 @@ class OpenAccessPlayer: NSObject, Player {
 
     // Wait for item to be ready before seeking
     if currentItem.status == .readyToPlay {
-      performSeekOnItem(currentItem, to: timestamp, shouldPlay: shouldPlay, completion: completion)
+      performSeekOnItem(currentItem, to: timestamp, completion: completion)
     } else {
       waitForItemReady(currentItem, timeout: 10.0) { [weak self] ready in
         if ready {
-          self?.performSeekOnItem(currentItem, to: timestamp, shouldPlay: shouldPlay, completion: completion)
+          self?.performSeekOnItem(currentItem, to: timestamp, completion: completion)
         } else {
           ATLog(.error, "OpenAccessPlayer: Item failed to become ready")
           completion?(false)
@@ -1011,14 +1008,11 @@ class OpenAccessPlayer: NSObject, Player {
     }
   }
   
-  private func performSeekOnItem(_ item: AVPlayerItem, to timestamp: TimeInterval, shouldPlay: Bool, completion: ((Bool) -> Void)?) {
+  private func performSeekOnItem(_ item: AVPlayerItem, to timestamp: TimeInterval, completion: ((Bool) -> Void)?) {
     let seekTime = CMTime(seconds: timestamp, preferredTimescale: CMTimeScale(NSEC_PER_SEC))
     item.seek(to: seekTime) { success in
       if success {
-        if shouldPlay {
-          self.avQueuePlayer.play()
-        }
-        self.restorePlaybackRateAfterSeek(wasPlaying: shouldPlay)
+        self.restorePlaybackRateAfterSeek()
         completion?(true)
       } else {
         completion?(false)
@@ -1161,7 +1155,6 @@ class OpenAccessPlayer: NSObject, Player {
       return
     }
 
-    let shouldPlay = avQueuePlayer.rate > 0
     avQueuePlayer.pause()
 
     if avQueuePlayer.currentItem != items[index] {
@@ -1181,10 +1174,7 @@ class OpenAccessPlayer: NSObject, Player {
 
     let seekTime = CMTime(seconds: position.timestamp, preferredTimescale: CMTimeScale(NSEC_PER_SEC))
     avQueuePlayer.seek(to: seekTime) { success in
-      if success && shouldPlay {
-        self.avQueuePlayer.play()
-      }
-      self.restorePlaybackRateAfterSeek(wasPlaying: shouldPlay, landedAt: success ? position : nil)
+      self.restorePlaybackRateAfterSeek(landedAt: success ? position : nil)
 
       DispatchQueue.main.async {
         completion?(success ? position : nil)
@@ -1197,10 +1187,10 @@ class OpenAccessPlayer: NSObject, Player {
   }
 
   /// Leaves a book that the patron paused alone, and reports where it landed:
-  /// the periodic position runs only while audio plays. `wasPlaying` is false
-  /// for a playing book too when another seek has paused the player.
-  private func restorePlaybackRateAfterSeek(wasPlaying: Bool, landedAt position: TrackPosition? = nil) {
-    guard wasPlaying || !isPausedByPatron.value else {
+  /// the periodic position runs only while audio plays. The pause is read when
+  /// the seek lands, so one made while the seek was in flight counts too.
+  private func restorePlaybackRateAfterSeek(landedAt position: TrackPosition? = nil) {
+    guard !isPausedByPatron.value else {
       if let position {
         DispatchQueue.main.async { self.positionSubject.send(position) }
       }
@@ -1480,7 +1470,6 @@ class OpenAccessPlayer: NSObject, Player {
       return
     }
 
-    let shouldPlay = avQueuePlayer.rate > 0
     avQueuePlayer.pause()
 
     let cmTime = CMTime(seconds: safeTimestamp, preferredTimescale: CMTimeScale(NSEC_PER_SEC))
@@ -1491,11 +1480,8 @@ class OpenAccessPlayer: NSObject, Player {
       }
       
       if success {
-        if shouldPlay {
-          self.avQueuePlayer.play()
-        }
         let actualPosition = TrackPosition(track: position.track, timestamp: safeTimestamp, tracks: position.tracks)
-        self.restorePlaybackRateAfterSeek(wasPlaying: shouldPlay, landedAt: actualPosition)
+        self.restorePlaybackRateAfterSeek(landedAt: actualPosition)
         completion?(actualPosition)
       } else {
         completion?(nil)
