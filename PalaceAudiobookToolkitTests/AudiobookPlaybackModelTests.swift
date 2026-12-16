@@ -672,6 +672,35 @@ final class AudiobookPlaybackModelPlayStateTests: XCTestCase {
     wait(0.1)
   }
 
+  /// A stall delay that no test run reaches, so the stall watch fires only where a test shortens it.
+  private static let neverStalls: TimeInterval = 3600
+
+  /// Starts playback on loading-watch ticks sent by hand, ends the start event's
+  /// watch, and leaves the stall watch armed with `neverStalls`.
+  private func startPlayingPastTheLoadingWatch() throws -> PassthroughSubject<Date, Never> {
+    model.stop()
+    let ticks = PassthroughSubject<Date, Never>()
+    try makeModel(loadWatchTicks: { ticks.eraseToAnyPublisher() })
+    model.stallWatchDelay = Self.neverStalls
+    player.isPlaying = true
+    player.playbackStatePublisher.send(.started(position))
+    waitUntil("the start event reaches the model") { self.model.isPlaying }
+    wallNow += 3
+    ticks.send(wallNow)
+    XCTAssertFalse(model.isWatchingForLoading, "premise: the start event's watch has ended")
+    return ticks
+  }
+
+  /// The limit only ends a run where the event never comes.
+  private func waitUntil(_ what: String, _ condition: @escaping () -> Bool) {
+    let met = expectation(description: what)
+    func check() {
+      if condition() { met.fulfill() } else { DispatchQueue.main.asyncAfter(deadline: .now() + 0.01, execute: check) }
+    }
+    check()
+    wait(for: [met], timeout: 30)
+  }
+
   func test_pausedAndLoaded_nothingReadsThePlayerOnceTheOpenSettles() {
     player.isPlaying = false
     wait(0.7)
@@ -730,20 +759,17 @@ final class AudiobookPlaybackModelPlayStateTests: XCTestCase {
 
   /// A stall mid-chapter: the player still reports playing but its ticks stop.
   /// The stall watch starts the loading watch, which then raises the panel.
-  func test_ticksStop_whilePlaying_raisesTheLoadingPanel() {
-    model.stallWatchDelay = 1.0
-    startPlaying()
-    player._emitPosition(position)
-    wallNow += 3
-    wait(0.7)
-    XCTAssertFalse(model.isWatchingForLoading, "premise: the start event's watch has ended")
+  func test_ticksStop_whilePlaying_raisesTheLoadingPanel() throws {
+    let ticks = try startPlayingPastTheLoadingWatch()
 
     player.isLoaded = false
-    wait(0.6)
+    model.stallWatchDelay = 0.1
+    player._emitPosition(position)
+    waitUntil("the stall watch fires") { self.model.stallWatchFireCount > 0 }
     XCTAssertTrue(model.isWatchingForLoading, "the stall watch must start the loading watch")
     XCTAssertEqual(model.stallWatchFireCount, 1)
     wallNow += AudiobookPlaybackModel.loadingPanelDelay + 0.1
-    wait(0.6)
+    ticks.send(wallNow)
 
     XCTAssertTrue(model.showsLoadingPanel)
   }
@@ -798,19 +824,30 @@ final class AudiobookPlaybackModelPlayStateTests: XCTestCase {
   }
 
   /// In steady playback each tick moves the stall deadline, so the watch never fires.
-  func test_steadyTicks_whilePlaying_neverStartTheLoadingWatch() {
-    model.stallWatchDelay = 1.0
-    startPlaying()
-    player._emitPosition(position)
-    wallNow += 3
-    wait(0.6)
-    XCTAssertFalse(model.isWatchingForLoading, "premise: the start event's watch has ended")
-
-    // Two seconds of ticks, twice the stall delay.
-    for _ in 0..<8 {
+  /// Short deadlines are set by an event and by ticks, each with the tick that
+  /// moves it queued directly behind, so a slow machine puts no gap between them.
+  func test_steadyTicks_whilePlaying_neverStartTheLoadingWatch() throws {
+    let ticks = try startPlayingPastTheLoadingWatch()
+    let shortDelay = 0.3
+    func queueTick(stallDelay: TimeInterval) {
+      DispatchQueue.main.async { self.model.stallWatchDelay = stallDelay }
       player._emitPosition(position)
-      wait(0.25)
     }
+
+    DispatchQueue.main.async { self.model.stallWatchDelay = shortDelay }
+    NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+    DispatchQueue.main.async {
+      self.wallNow += 3
+      ticks.send(self.wallNow)
+      XCTAssertFalse(self.model.isWatchingForLoading, "premise: the event's own watch has ended")
+    }
+    queueTick(stallDelay: Self.neverStalls)
+    for _ in 0..<8 {
+      queueTick(stallDelay: shortDelay)
+      queueTick(stallDelay: Self.neverStalls)
+    }
+    // Past the short deadlines. A longer wait cannot change the result.
+    wait(shortDelay * 3)
 
     XCTAssertFalse(model.isWatchingForLoading)
     XCTAssertTrue(model.isWatchingForStall)
