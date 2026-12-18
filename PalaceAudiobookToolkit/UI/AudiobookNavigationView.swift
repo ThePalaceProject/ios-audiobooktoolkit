@@ -103,7 +103,7 @@ public struct AudiobookNavigationView: View {
             playback.selectedLocation = chapter.position
             presentationMode.wrappedValue.dismiss()
           }
-          .frame(height: 40)
+          .frame(minHeight: 40)
           .opacity(playback.downloadProgress(for: chapter) < 1.0 ? 0.85 : 1.0)
           .id(chapter.id)
         }
@@ -215,17 +215,15 @@ public struct AudiobookNavigationView: View {
     Button {
       action()
     } label: {
-      HStack(alignment: .center) {
+      NameAndTimeRow {
         VStack(alignment: .leading) {
           Text(title(for: position))
-            .lineLimit(1)
             .palaceFont(.body)
           Text(DateFormatter.convertISO8601String(position.lastSavedTimeStamp) ?? "")
-            .lineLimit(1)
             .palaceFont(.subheadline)
             .foregroundColor(.secondary)
         }
-        Spacer()
+      } time: {
         Text(
           DateFormatter.bookmarkTimeFormatter.string(from: Date(timeIntervalSinceReferenceDate: position.timestamp))
         )
